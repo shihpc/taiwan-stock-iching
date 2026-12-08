@@ -25,6 +25,8 @@ import scan_features as SF  # noqa: E402
 from iching import bundle_io as B  # noqa: E402
 from iching import calendar as CAL  # noqa: E402
 from iching import daily_core as DC  # noqa: E402
+from iching import daily_fetch as DF  # noqa: E402
+from iching import daily_pipeline as DP  # noqa: E402
 from iching import feed as FEED  # noqa: E402
 from iching.features_io import FeatureStore  # noqa: E402
 from iching import replay_io as RIO  # noqa: E402
@@ -339,6 +341,7 @@ def test_guard_resets_transition_and_equals_manual_clean(world, tmp_path):
     sg = DC.run_offline(g, DAYS[K + 1], window=WINDOW)
     assert sm["days"][0]["pool_transition_reset"] == []
     assert sg["days"][0]["pool_transition_reset"] == [x] and sg["days"][0]["rebuild"]["pool_transition_reset"] == [x]
+    assert sm["days"][0]["pool_transition_detail"] == {} and sg["days"][0]["pool_transition_detail"] == {x: {"mode": "reset", "adv_days": 0}}
     for f in (DC.STATE_FILE, f"{DC.SCORES_DIR}/{DAYS[K + 1]}.json"):
         a, b = json.loads((g / f).read_text(encoding="utf-8")), json.loads((m / f).read_text(encoding="utf-8"))
         if "diag" in a:
@@ -368,18 +371,195 @@ def test_guard_still_rejects_non_transition_mismatch(world, tmp_path):
         DC.run_offline(r, DAYS[K + 1], window=WINDOW)
 
 
-def test_guard_rejects_suspect_with_nonempty_history(world, tmp_path):
-    """收窄（約定 7）：嫌疑檔但新池重算歷史非空（轉換日落在區間中段，T 前已有部分在池日）→ 不重設、拒算交人工，不落任何檔；
-    同一檔改成 T 前完全不在池（歷史為空）→ 重設放行。"""
-    r, x = _guard_world(world, tmp_path, "nonempty")
-    _relist(r, x, em_date=DAYS[K - 10])
-    rows = json.loads((r / DC.POOL_FILE).read_text(encoding="utf-8"))["rows"]
+def _clear_stock(repo: Path, x: str) -> None:
+    """手工清法：adv／二爻／遲滯三處去掉 X。"""
+    c = DC.load_state(repo / DC.STATE_FILE)
+    c.adv.drop(x)
+    for dct in (c.stock_line2, c.stock_lines):
+        for k in [k for k in dct if k.startswith(f"{x}|")]:
+            del dct[k]
+    DC.save_state(repo / DC.STATE_FILE, c)
+
+
+def _stock_state(cross, x: str) -> dict:
+    return {"line2": {k: v for k, v in cross.stock_line2.items() if k.startswith(f"{x}|")},
+            "lines": {k: [list(t) for t in v] for k, v in cross.stock_lines.items() if k.startswith(f"{x}|")},
+            "adv": cross.adv.history_of(x)}
+
+
+def _reference_relisted(world, tmp_path: Path, pool_rows: list[dict]) -> tuple[Path, Path]:
+    """同池參考路徑：另建一份 cache，`raw_stock_info` 換成 `pool_rows`（＝每日班 repo 改寫後的 pool.json 列），
+    `scan_features`＋`replay_scores` 全程跑到 DAYS[K+1]。回 `(cache, 該日狀態快照)`。"""
+    from iching.store import Store
+    cache = tmp_path / "ref_cache"
+    build_full(cache)
+    with Store(cache / "universe.db") as u:
+        u.record_success("stock_info", "raw_stock_info", "all", [dict(r) for r in pool_rows], DV, "TaiwanStockInfo", ("stock_id",))
+    assert SF.main(["--cache-dir", str(cache), "--quiet", "--allow-short-warmup", "--warmup-days", "0"]) == 0
+    assert RP.main(["--cache-dir", str(cache), "--window", str(WINDOW), "--to", DAYS[K + 1], "--quiet"]) == 0
+    return cache, cache / "scores.db.state.json"
+
+
+def test_guard_replays_nonempty_history_equals_reference(world, tmp_path):
+    """§7.8.11（2026-12-08 裁定）：嫌疑檔新池重算歷史非空（轉換日落在區間中段，T 前已有部分在池日）→ **不再拒算**，依新池重播該檔狀態。
+    (a) 自動處理且留痕（mode=replay）；(b) 該檔的 adv／二爻歷史／遲滯與 T 日三列分數＝**同池參考路徑**（`replay_scores` 全程）逐位相同；
+    (d) 其餘所有鍵與列＝「手工清掉該檔＋不觸發守門」那一趟逐位相同（重播只動該檔）。"""
+    g, x = _guard_world(world, tmp_path, "replay")
+    m, _ = _guard_world(world, tmp_path, "replay_manual")
+    for r in (g, m):
+        _relist(r, x, em_date=DAYS[K - 10])
+    T = DAYS[K + 1]
+    pool_doc, pool = DC.load_pool_file(g / DC.POOL_FILE)
+    assert x in DC.transition_suspects(pool_doc["rows"], pool, [d for d, _ in B.list_bundles(g)], T)
+    before = _stock_state(DC.load_state(g / DC.STATE_FILE), x)
+    assert len(before["adv"]) == 60                                       # 舊池下整段在池：狀態鏈滿窗
+    sg = DC.run_offline(g, T, window=WINDOW)
+    day = sg["days"][0]
+    start = next(d for d in DAYS if pool.listed(x, d) is not None)
+    assert start == DAYS[K - 9]
+    n_days = (K + 1) - (K - 9)
+    assert day["pool_transition_reset"] == [x]
+    assert day["pool_transition_detail"] == {x: {"mode": "replay", "adv_days": n_days, "replay_from": start, "replay_days": n_days}}
+    assert day["rebuild"]["pool_transition_detail"] == day["pool_transition_detail"]
+    # (b) 同池參考路徑
+    cache, ref_state = _reference_relisted(world, tmp_path, pool_doc["rows"])
+    ref = DC.load_state(ref_state)
+    got = DC.load_state(g / DC.STATE_FILE)
+    assert ref.last_date == got.last_date == T
+    gs, rs = _stock_state(got, x), _stock_state(ref, x)
+    assert gs == rs and len(gs["adv"]) == n_days + 1 and set(gs["line2"]) == {f"{x}|{h}" for h in ("short", "swing", "mid")}
+    assert gs["adv"] != before["adv"]
+    js = json.loads((g / DC.SCORES_DIR / f"{T}.json").read_text(encoding="utf-8"))
+    ref_store, got_store = ScoreStore(cache / "scores.db", readonly=True), ScoreStore(tmp_path / "replay_x.db")
+    try:                                                                  # 經同一個 ScoreStore 落地再讀回（＝chain parity 測試的比法）
+        got_store.set_params(DV, ref_store.params_of(DV))
+        got_store.write_day(DV, T, [(r["model_version"], {k: v for k, v in r.items() if k != "model_version"})
+                                    for r in js["rows"] if r["stock_id"] == x], js["diag"])
+        ref_rows = [r for r in ref_store.rows_for_day(DV, T) if r["stock_id"] == x]
+        got_rows = got_store.rows_for_day(DV, T)
+    finally:
+        ref_store.close(), got_store.close()
+    assert len(got_rows) == 3 and got_rows == ref_rows
+    # (d) 只動該檔：對照「手工清掉 X、不觸發守門」
+    _clear_stock(m, x)
+    sm = DC.run_offline(m, T, window=WINDOW)
+    assert sm["days"][0]["pool_transition_reset"] == [] and sm["days"][0]["pool_transition_detail"] == {}
+    ca, cb = (json.loads((r / DC.STATE_FILE).read_text(encoding="utf-8")) for r in (g, m))
+    for sec in ("stock_line2", "stock_lines"):
+        for c in (ca, cb):
+            c[sec] = {k: v for k, v in c[sec].items() if not k.startswith(f"{x}|")}
+    assert len(ca["adv"]["amt"][x]) == n_days + 1 and len(cb["adv"]["amt"][x]) == 1    # 手工清法的 ADV 只從 T 起算（重播則接回新池重算值）
+    for c in (ca, cb):
+        del c["adv"]["amt"][x]
+    assert ca == cb
+    ra = {(r["market"], r["stock_id"], r["horizon"]): r for r in js["rows"]}
+    jm = json.loads((m / DC.SCORES_DIR / f"{T}.json").read_text(encoding="utf-8"))
+    rb = {(r["market"], r["stock_id"], r["horizon"]): r for r in jm["rows"]}
+    assert set(ra) == set(rb)
+    assert all(ra[k] == rb[k] for k in ra if k[1] != x)
+    # 連續第二天不再觸發
+    _feed_bundle(world["cache"], g, K + 2)
+    s2 = DC.run_offline(g, DAYS[K + 2], window=WINDOW)
+    assert s2["days"][0]["pool_transition_reset"] == [] and s2["days"][0]["pool_transition_detail"] == {}
+
+
+def test_guard_falls_back_to_reset_when_replay_impossible(world, tmp_path, monkeypatch):
+    """§7.8.11 退路：①起算日之前的持有包不足 `window` 份（視窗未暖）→ 不重播，重設並 adopt 新池重算的 ADV，留痕 reason；
+    ②重播本身拋錯 → 同樣退回重設、不中止。兩者都只動該檔。"""
+    r, x = _guard_world(world, tmp_path, "notwarm")
+    _relist(r, x, em_date=DAYS[10])                                       # 起算日索引 11 < WINDOW=30
+    T = DAYS[K + 1]
     _, pool = DC.load_pool_file(r / DC.POOL_FILE)
-    assert x in DC.transition_suspects(rows, pool, [d for d, _ in B.list_bundles(r)], DAYS[K + 1])
-    with pytest.raises(DC.DailyCoreError, match=f"\\['{x}'\\] 上市轉換嫌疑但重算歷史非空，需人工處理"):
-        DC.run_offline(r, DAYS[K + 1], window=WINDOW)
-    assert not (r / DC.SCORES_DIR).exists()
-    assert json.loads((r / DC.STATE_FILE).read_text(encoding="utf-8"))["last_date"] == DAYS[K]
-    _relist(r, x)                                                         # 興櫃列改回 DAYS[K]：T 前不在池 → 歷史為空 → 重設
-    s = DC.run_offline(r, DAYS[K + 1], window=WINDOW)
-    assert s["days"][0]["pool_transition_reset"] == [x]
+    held = [d for d, _ in B.list_bundles(r) if d < T]
+    assert DC.replay_plan(pool, held, [x], WINDOW) == ({}, {x: DC.REPLAY_NOT_WARM})
+    s = DC.run_offline(r, T, window=WINDOW)
+    det = s["days"][0]["pool_transition_detail"]
+    assert det == {x: {"mode": "reset", "adv_days": K - 10, "reason": DC.REPLAY_NOT_WARM}}
+    c = DC.load_state(r / DC.STATE_FILE)
+    assert len(c.adv.history_of(x)) == K - 10 + 1                         # adopt 重算的 ADV ＋ T 當日
+    assert all(len(v) == 1 for k, v in c.stock_line2.items() if k.startswith(f"{x}|"))   # 二爻歷史自 T 重新起算
+    # ② 重播拋錯
+    r2, _ = _guard_world(world, tmp_path, "replayfail")
+    _relist(r2, x, em_date=DAYS[K - 10])
+
+    def boom(*a, **k):
+        raise RuntimeError("secret-ish detail must not leak")
+    monkeypatch.setattr(DC, "replay_stock_state", boom)
+    s2 = DC.run_offline(r2, T, window=WINDOW)
+    assert s2["days"][0]["pool_transition_detail"] == {x: {"mode": "reset", "adv_days": 10, "reason": "replay_failed:RuntimeError"}}
+    assert "secret" not in json.dumps(s2["days"][0], ensure_ascii=False, default=str)
+
+
+def test_replay_plan_and_step_view():
+    """`replay_plan`：最舊持有包當天就在池（含跨市場轉換）→ 不可重播；起算日前不足 window 份 → 不可重播；其餘回起算日。
+    `_StepView`：只縮 `stock_ids_today()`、順序不變，其餘屬性原樣轉給底層。"""
+    rows = [
+        {"stock_id": "1001", "type": "emerging", "industry_category": "x", "stock_name": "a", "date": "2020-01-05"},
+        {"stock_id": "1001", "type": "twse", "industry_category": "x", "stock_name": "a", "date": "2020-02-01"},     # 01-06 起在池
+        {"stock_id": "1002", "type": "tpex", "industry_category": "x", "stock_name": "b", "date": "2020-01-05"},
+        {"stock_id": "1002", "type": "twse", "industry_category": "x", "stock_name": "b", "date": "2020-02-01"},     # 轉板：一直在池
+        {"stock_id": "1003", "type": "emerging", "industry_category": "x", "stock_name": "c", "date": "2020-01-02"},
+        {"stock_id": "1003", "type": "twse", "industry_category": "x", "stock_name": "c", "date": "2020-02-01"},     # 01-03 起在池
+    ]
+    pool = DC.PitPool.from_snapshot_rows(rows)
+    held = [f"2020-01-{i:02d}" for i in range(1, 11)]
+    ok, no = DC.replay_plan(pool, held, ["1003", "1001", "1002"], 4)
+    assert ok == {"1001": "2020-01-06"} and no == {"1002": DC.REPLAY_PREDATES, "1003": DC.REPLAY_NOT_WARM}
+    assert DC.replay_plan(pool, [], ["1001"], 4) == ({}, {"1001": DC.REPLAY_PREDATES})
+
+    class WC:
+        last_date = "d"
+
+        def stock_ids_today(self):
+            return ["3", "1", "2"]
+
+    v = DC._StepView(WC(), frozenset({"2", "3"}))
+    assert v.stock_ids_today() == ["3", "2"] and v.last_date == "d"
+
+
+class _StubFetcher:
+    """零網路：交易日只有 T、`stock_info` 回 repo 現行 pool.json 的列、`fetch_day` 回磁碟上已有的 T 日原料包。"""
+    n_calls = 0
+
+    def __init__(self, repo: Path, T: str) -> None:
+        self.repo, self.T = repo, T
+
+    def trading_days_since(self, last: str, upto: str) -> list[str]:
+        return [self.T] if last < self.T <= upto else []
+
+    def stock_info(self) -> list[dict]:
+        return json.loads((self.repo / DC.POOL_FILE).read_text(encoding="utf-8"))["rows"]
+
+    def fetch_day(self, d, pool, last_us=None, last_fx=None):
+        return DF.DayFetch(bundle=B.read_bundle(B.bundle_path(self.repo, d)))
+
+
+def test_pipeline_records_replay_in_summary_and_warning(world, tmp_path):
+    """§7.8.11 留痕（每日班入口層）：`::warning::` 分得出重播／重設與代號；`summary` 頂層與 `done[i]` 都帶 `pool_transition_detail`；
+    未觸發時頂層不出現這兩個鍵、`done[i]` 的值為空。"""
+    r, x = _guard_world(world, tmp_path, "pipe")
+    _relist(r, x, em_date=DAYS[K - 10])
+    T = DAYS[K + 1]
+    CAL.write_calendar_json(r / DP.CALENDAR_US_FILE, CAL.calendar_payload("us", ["2019-12-31"], DV))
+    logs: list[str] = []
+    s = DP.run_pipeline(r, _StubFetcher(r, T), upto=T, window=WINDOW, log=logs.append)
+    det = {x: {"mode": "replay", "adv_days": 10, "replay_from": DAYS[K - 9], "replay_days": 10}}
+    assert s["status"] == "ok" and s["pool_transition_reset"] == [x] and s["pool_transition_detail"] == {T: det}
+    assert s["done"][0]["pool_transition_reset"] == [x] and s["done"][0]["pool_transition_detail"] == det
+    warn = [m for m in logs if m.startswith("::warning::") and "上市轉換守門" in m]
+    assert len(warn) == 1 and f"重播 ['{x}']" in warn[0] and "重設" not in warn[0] and T in warn[0]
+    # 下一個交易日：不再觸發
+    _feed_bundle(world["cache"], r, K + 2)
+    logs.clear()
+    s2 = DP.run_pipeline(r, _StubFetcher(r, DAYS[K + 2]), upto=DAYS[K + 2], window=WINDOW, log=logs.append)
+    assert s2["status"] == "ok" and "pool_transition_reset" not in s2 and "pool_transition_detail" not in s2
+    assert s2["done"][0]["pool_transition_reset"] == [] and s2["done"][0]["pool_transition_detail"] == {}
+    assert not [m for m in logs if "上市轉換守門" in m]
+    # 重設（視窗未暖）的警示文字帶原因
+    r3, _ = _guard_world(world, tmp_path, "pipe_reset")
+    _relist(r3, x, em_date=DAYS[10])
+    CAL.write_calendar_json(r3 / DP.CALENDAR_US_FILE, CAL.calendar_payload("us", ["2019-12-31"], DV))
+    logs.clear()
+    s3 = DP.run_pipeline(r3, _StubFetcher(r3, T), upto=T, window=WINDOW, log=logs.append)
+    warn = [m for m in logs if "上市轉換守門" in m]
+    assert s3["status"] == "ok" and len(warn) == 1 and f"重設 ['{x}']" in warn[0] and DC.REPLAY_NOT_WARM in warn[0] and "重播" not in warn[0]

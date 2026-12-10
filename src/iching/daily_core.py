@@ -16,6 +16,10 @@ T 當日的排名池由「從第一份原料包起算的新 `AdvTracker`」與 `
 **新入池檔歷史對齊（§7.7 甲，2026-09-15）**：`data/entrants/<sid>.json.gz` 側檔（`Entrant`／`write_entrant`／`load_entrants`）＝
 新入池檔入池前的歷史列，重建時 `merge_entrants` 只補該日缺這檔的 `stocks`（原料包不改）；側檔補進來但狀態鏈 `cross.adv` 尚無
 滿窗 ADV 的檔，排名池斷言豁免、重建後把重算的 deque `adopt` 進狀態鏈（`run_offline`）。偵測與抓取在 `daily_pipeline`。
+
+**上市轉換守門（§7.8.10／§7.8.11）**：排名池斷言的不一致若可歸因於池轉換表變動（`transition_suspects`），不拒算——新池下 T 前
+不在池的檔重設（`reset_stock_state`）；T 前已有在池日的檔依新池重播其 per-stock 狀態（`replay_stock_state`），做不到才重設並
+adopt 重算的 ADV。不可歸因的不一致照舊 `DailyCoreError`。
 """
 from __future__ import annotations
 
@@ -25,7 +29,7 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from . import bundle_io as B
 from . import feed as F
@@ -391,14 +395,18 @@ def rebuild_from_bundles(bundles: Sequence[tuple[str, Path | RS.DayBundle]], poo
                          expect_pool_at: str | None = None, expect_pool: frozenset[str] | None = None,
                          features: FeatureStore | None = None, entrants: Mapping[str, Entrant] | None = None,
                          pool_exempt: frozenset[str] = frozenset(),
-                         pool_reset_ok: frozenset[str] = frozenset()) -> tuple[RS.WindowCache, AdvTracker, dict[str, Any]]:
+                         pool_reset_ok: frozenset[str] = frozenset(),
+                         on_day: Callable[[str, RS.WindowCache], None] | None = None,
+                         ) -> tuple[RS.WindowCache, AdvTracker, dict[str, Any]]:
     """依日序 ingest 全部 `bundles`（升冪、不可重複；每項是 `(日期, 檔案路徑)` 或 `(日期, 已讀入的 DayBundle)`）。
 
     `entrants`（§7.7 甲）：ingest 每一日前以 `merge_entrants` 把該日缺 sid 的 `stocks` 補上側檔列（只補缺、不覆蓋、
     磁碟原料包不動）。`pool_exempt`：T 當日排名池斷言**不比**這些檔（entrants 側檔補進來的檔在狀態鏈裡沒有滿窗的
     ADV 歷史，呼叫端在重建後以 `AdvTracker.adopt` 把重算結果寫回狀態鏈，見 `run_offline`）。
-    `pool_reset_ok`（上市轉換守門，§7.8.10）：T 日斷言不一致的檔若在此集合內**且新池重算歷史為空**，不拒算、記進
-    `diag["pool_transition_reset"]`，由 `run_offline` 重設狀態鏈；在此集合但重算歷史非空者、及不在此集合的不一致，照舊拒算。
+    `pool_reset_ok`（上市轉換守門，§7.8.10／§7.8.11）：T 日斷言不一致的檔若在此集合內，不拒算、記進
+    `diag["pool_transition_reset"]`，並把新池重算的（只吃到 T−1）成交值 deque 放進 `diag["reset_history"]`，由 `run_offline`
+    處理狀態鏈（歷史為空→重設；非空→依新池重播、做不到才重設並 adopt，2026-12-08 裁定）；不在此集合的不一致照舊拒算。
+    `on_day`（§7.8.11 重播用）：每日 `wc.ingest` 之後以 `(日期, wc)` 呼叫一次；省略＝不呼叫、行為與原本逐字相同。
     **斷言只比 T 日在池的檔**（兩側 `eligible()` 各取 ∩ `pool.listed_ids(T)` 再比，2026-09-15 出池側修法、2026-09-16 隨 PIT 池改
     帶 T）：出池／下市的檔在狀態鏈 `cross.adv` 裡仍有 deque（每日補 0 自然衰減，最長 59 個交易日仍合格），重建依現行 pool
     過濾從未追蹤它，不取交集會把每一次下市都判成「狀態鏈已斷」而拒算（合成世界實測 rc 2 連續到底）。鏈上那條 deque 刻意不動。
@@ -437,8 +445,8 @@ def rebuild_from_bundles(bundles: Sequence[tuple[str, Path | RS.DayBundle]], poo
                 # 豁免檔在 T 之前（只吃到 T−1）的成交值 deque 快照：呼叫端 `adopt` 進狀態鏈用。**必須取在 ingest T 之前**——
                 # 狀態鏈的 `cross.adv` 在 `step(T)` 內才 push T，拿迴圈結束後（已含 T）的 deque 會多一格
                 diag["exempt_history"] = {sid: adv_score.history_of(sid) for sid in sorted(pool_exempt) if adv_score.history_of(sid)}
-                # 上市轉換守門（§7.8.10）：不一致的檔若落在 `pool_reset_ok`（呼叫端以 `transition_suspects` 判定「可歸因於池轉換表
-                # 變動」）且新池重算歷史為空就不拒算、交回呼叫端重設；其餘不一致照舊 DailyCoreError。`pool_reset_ok` 空＝與守門前逐字相同的行為。
+                # 上市轉換守門（§7.8.10／§7.8.11）：不一致的檔若落在 `pool_reset_ok`（呼叫端以 `transition_suspects` 判定「可歸因於池轉換表
+                # 變動」）就不拒算、交回呼叫端處理；其餘不一致照舊 DailyCoreError。`pool_reset_ok` 空＝與守門前逐字相同的行為。
                 diff = (got ^ exp) - pool_exempt
                 reset = diff & pool_reset_ok
                 skip = pool_exempt | reset
@@ -446,15 +454,11 @@ def rebuild_from_bundles(bundles: Sequence[tuple[str, Path | RS.DayBundle]], poo
                     raise DailyCoreError(f"{d} 的排名池不一致：原料包重算 {len(got)} 檔 vs 狀態快照 {len(exp)} 檔（只比現行池內）"
                                          f"（只在重算 {sorted(got - exp - skip)[:5]}／只在快照 {sorted(exp - got - skip)[:5]}）"
                                          f"——種子原料包不足 {adv_score.window}+1 日，或狀態鏈已斷")
-                # 只自動處理「新池重算歷史為空」的形狀（例 6467：新池下 T 前不在池；重設後與參考層逐位一致）。重算歷史非空
-                # （任一方向）重設會丟遲滯／二爻狀態、與參考層分岔（約定 7 兩層 parity）→ 照舊拒算、交人工（主對話預設，§7.8.10）
-                nonempty = sorted(sid for sid in reset if adv_score.history_of(sid))
-                if nonempty:
-                    raise DailyCoreError(f"{d} 的排名池不一致：{nonempty[:5]} 上市轉換嫌疑但重算歷史非空，需人工處理（見 §7.8.10）"
-                                         f"（只在重算 {sorted((got - exp) & set(nonempty))[:5]}／只在快照 {sorted((exp - got) & set(nonempty))[:5]}）")
+                # 新池重算的成交值 deque（只吃到 T−1，取在 ingest T 之前，理由同 `exempt_history`）：空＝新池下 T 前不在池（例 6467）；
+                # 非空（例 7710：轉換生效日落在 (T−60, T) 內）原本拒算交人工，2026-12-08 使用者裁定改為自動處理（§7.8.11）
                 if reset:
                     diag["pool_transition_reset"] = sorted(reset)
-                    diag["reset_history"] = {sid: [] for sid in sorted(reset)}
+                    diag["reset_history"] = {sid: adv_score.history_of(sid) for sid in sorted(reset)}
             recs, amounts = F.day_records(d, _price_rows(b), pool, factors, rank_pool=rank_pool)
             out = scanner.push_day(d, recs, _index_close(b))
             if out.index_missing:
@@ -465,6 +469,8 @@ def rebuild_from_bundles(bundles: Sequence[tuple[str, Path | RS.DayBundle]], poo
                 b.industry[m] = fs.day_industry(data_version, m, d)
                 b.p_cs[m] = fs.day_p_cs(data_version, m, d)
             wc.ingest(b)
+            if on_day is not None:
+                on_day(d, wc)
             adv_feat.push_day(d, amounts)                               # PIT：後推
             adv_score.push_day(d, wc.today_amounts)
     finally:
@@ -522,8 +528,8 @@ def transition_suspects(pool_rows: Iterable[Mapping[str, Any]], pool: PitPool, h
 def reset_stock_state(cross: RS.CrossDayState, sid: str, history: Sequence[float]) -> None:
     """上市轉換守門的重設（§7.8.10，＝#138 手工清法的程式版）：該檔的 per-stock 狀態全部清掉——`stock_line2`／`stock_lines` 的
     `<sid>|<horizon>` 鍵、`cross.adv` 的 deque——再依新池重算的 60 日成交值（只吃到 T−1）重新 `adopt`；重算為空（新池下 T 前不在池，
-    例 6467 興櫃轉上市）就不留 deque，T 起從零累積。大盤列（`market_*`）不動。**每日班只會以空 `history` 呼叫**（非空者
-    `rebuild_from_bundles` 已拒算交人工，§7.8.10）；非空分支保留給人工處理時使用。"""
+    例 6467 興櫃轉上市）就不留 deque，T 起從零累積。大盤列（`market_*`）不動。非空 `history`＝§7.8.11 的退路（做不到重播時）：
+    ADV 與新池重算一致，但二爻歷史與遲滯從 T 重新起算（與參考路徑會有數日差，使用者 2026-12-08 裁定接受）。"""
     pre = f"{sid}|"
     for d in (cross.stock_line2, cross.stock_lines):
         for k in [k for k in d if k.startswith(pre)]:
@@ -532,6 +538,87 @@ def reset_stock_state(cross: RS.CrossDayState, sid: str, history: Sequence[float
         cross.adv.adopt(sid, history)
     else:
         cross.adv.drop(sid)
+
+
+# ---------------------------------------------------------------------------
+# 上市轉換守門的重播（§7.8.11，2026-12-08 使用者裁定）：嫌疑檔新池重算歷史非空時，以新池把該檔的 per-stock 狀態重算一遍
+REPLAY_NOT_WARM = "replay_start_not_warm"        # 起算日之前的持有包不足 `window` 份：那幾天的視窗與參考路徑不保證相同
+REPLAY_PREDATES = "listed_at_oldest_bundle"      # 新池下最舊持有包當天就在池：狀態早於持有包，無從自起點重播
+
+
+class _StepView:
+    """`WindowCache` 的唯讀視圖：`stock_ids_today()` 只回指定代號，其餘屬性原樣轉給底層。給 `replay_step.step` 用——
+    計分仍走**唯一的計分入口**（不另寫一份個股計分流程），只是個股迴圈縮到要重播的那幾檔。"""
+
+    def __init__(self, wc: RS.WindowCache, sids: frozenset[str]) -> None:
+        self._wc, self._sids = wc, sids
+
+    def stock_ids_today(self) -> list[str]:
+        return [s for s in self._wc.stock_ids_today() if s in self._sids]
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._wc, name)
+
+
+def replay_plan(pool: PitPool, held_dates: Sequence[str], sids: Iterable[str], window: int) -> tuple[dict[str, str], dict[str, str]]:
+    """哪些檔可以重播 → `(可重播 {sid: 起算日}, 不可重播 {sid: 原因})`。`held_dates`＝T 之前（不含 T）的持有包日期，升冪。
+
+    可重播的條件（兩條都要）：①新池下**最舊持有包當天不在池**——該檔的 per-stock 狀態（二爻歷史、遲滯、ADV）在參考路徑同池下
+    是從「持有區間內第一個在池日」由空狀態起算的，重播有確定的起點；②該起算日之前至少有 `window` 份持有包——每日班的 parity
+    前提是視窗已由足量原料包填滿（`BUNDLE_KEEP`＝`window`+160 的後 160 是停牌／缺口餘裕），起算日太靠近最舊包時那幾天的視窗
+    不保證與參考路徑相同。不合條件者由呼叫端退回 `reset_stock_state`（重設並 adopt 重算的 ADV）。"""
+    ok: dict[str, str] = {}
+    no: dict[str, str] = {}
+    for sid in sorted(sids):
+        if not held_dates or pool.listed(sid, held_dates[0]) is not None:
+            no[sid] = REPLAY_PREDATES
+            continue
+        i = next((i for i, d in enumerate(held_dates) if pool.listed(sid, d) is not None), None)
+        if i is None or i < int(window):
+            no[sid] = REPLAY_NOT_WARM
+        else:
+            ok[sid] = held_dates[i]
+    return ok, no
+
+
+def replay_stock_state(bundles: Sequence[tuple[str, Path | RS.DayBundle]], pool: PitPool,
+                       factors: Mapping[str, tuple[list[str], list[float]]], starts: Mapping[str, str],
+                       ps: Mapping[str, Any], model_version: Mapping[str, str], *, data_version: str, window: int,
+                       fundamentals: ST.FundamentalsProvider | None = None,
+                       entrants: Mapping[str, Entrant] | None = None) -> tuple[RS.CrossDayState, int]:
+    """以新池把 `starts` 各檔的 per-stock 狀態重算一遍：再重建一次 `bundles`（＝T 之前的持有包），自最早起算日起每日在一份
+    **空的** `CrossDayState` 上跑 `replay_step.step`（個股迴圈經 `_StepView` 縮到這幾檔）。回 `(那份狀態, 重播日數)`——其中
+    `stock_line2`／`stock_lines` 的 `<sid>|<h>` 鍵即參考路徑同池、同一批原料包會算出的值（合成世界逐位相同，
+    `tests/test_daily_core.py::test_guard_replays_nonempty_history_equals_reference`）。
+
+    為什麼空狀態就夠：個股計分只讀自己的 `stock_line2` 歷史與遲滯（起算日之前該檔不在池＝參考路徑也是空的）、以及當日大盤
+    `direction_score`；後者只由視窗算出，不讀跨日狀態（大盤二爻 T−5 只進旗標 `market_flags`，不進分數）。大盤列與其他個股
+    的狀態一律不取用、不寫回。"""
+    scratch = RS.CrossDayState()
+    first = min(starts.values())
+    sids = frozenset(starts)
+    n = 0
+
+    def on_day(d: str, wc: RS.WindowCache) -> None:
+        nonlocal n
+        if d >= first:
+            ST.step(d, _StepView(wc, sids), scratch, ps, data_version=data_version, text_version=TEXT_VERSION,  # type: ignore[arg-type]
+                    model_version=model_version, fundamentals=fundamentals)
+            n += 1
+
+    rebuild_from_bundles(bundles, pool, factors, data_version=data_version, window=window, entrants=entrants, on_day=on_day)
+    return scratch, n
+
+
+def adopt_replayed_state(cross: RS.CrossDayState, scratch: RS.CrossDayState, sid: str, history: Sequence[float]) -> None:
+    """把 `replay_stock_state` 算出的該檔狀態換進狀態鏈：先 `reset_stock_state`（清舊鍵、adopt 新池重算的 ADV），再抄入重播的
+    二爻歷史與遲滯。只動這一檔的鍵。"""
+    reset_stock_state(cross, sid, history)
+    pre = f"{sid}|"
+    for src, dst in ((scratch.stock_line2, cross.stock_line2), (scratch.stock_lines, cross.stock_lines)):
+        for k, v in src.items():
+            if k.startswith(pre):
+                dst[k] = list(v)
 
 
 def run_offline(root: Path, T: str | None = None, *, window: int = RS.WINDOW_N, fundamentals: bool = True,
@@ -582,12 +669,29 @@ def run_offline(root: Path, T: str | None = None, *, window: int = RS.WINDOW_N, 
                                               expect_pool_at=d, expect_pool=cross.adv.eligible(),
                                               entrants=entrants, pool_exempt=exempt | bad_in_pool,
                                               pool_reset_ok=suspects)
-        # 上市轉換守門（§7.8.10）：可歸因於池轉換表變動的不一致 → 重設該檔 per-stock 狀態、依新池重新 adopt；必須在 entrants adopt 之前
+        # 上市轉換守門（§7.8.10／§7.8.11）：可歸因於池轉換表變動的不一致 → 不拒算，改寫該檔 per-stock 狀態；必須在 entrants adopt 之前。
+        # 新池重算歷史為空（T 前不在池）→ 重設；非空 → 依新池重播（做不到、或重播本身失敗 → 重設並 adopt 重算的 ADV）
         reset_hist = rdiag.pop("reset_history", {})
         resets = list(rdiag.pop("pool_transition_reset", []))
+        detail: dict[str, dict[str, Any]] = {sid: {"mode": "reset", "adv_days": len(reset_hist.get(sid, []))} for sid in resets}
+        plan, no = replay_plan(pool, [x for x, _ in held[:-1]], [sid for sid in resets if reset_hist.get(sid)], window)
+        scratch = None
+        if plan:
+            try:
+                scratch, n_rep = replay_stock_state(held[:-1], pool, factors, plan, ps, mv, data_version=dv, window=window,
+                                                    fundamentals=provider, entrants=entrants)
+            except Exception as e:                                        # noqa: BLE001 — 重播是盡力而為：失敗就退回重設，不得讓整班中止（§7.8.11）
+                no.update({sid: f"replay_failed:{type(e).__name__}" for sid in plan})
         for sid in resets:
-            reset_stock_state(cross, sid, reset_hist.get(sid, []))
+            if scratch is not None and sid in plan:
+                adopt_replayed_state(cross, scratch, sid, reset_hist[sid])
+                detail[sid].update(mode="replay", replay_from=plan[sid], replay_days=n_rep)
+            else:
+                reset_stock_state(cross, sid, reset_hist.get(sid, []))
+                if sid in no:
+                    detail[sid]["reason"] = no[sid]
         rdiag["pool_transition_reset"] = resets
+        rdiag["pool_transition_detail"] = detail
         adopted = []
         for sid, hist in sorted(rdiag.pop("exempt_history", {}).items()):
             if sid in exempt and sid not in resets and hist != cross.adv.history_of(sid):
@@ -600,6 +704,7 @@ def run_offline(root: Path, T: str | None = None, *, window: int = RS.WINDOW_N, 
         cross.meta = {**cross.meta, "window": int(window), "params_sha": sha, "data_version": dv}
         save_state(root / STATE_FILE, cross)
         days.append({"date": d, "rows": len(res.all_rows()), "scores_file": str(out), "rebuild": rdiag,
-                     "elapsed_ms": res.diag.get("elapsed_ms"), "pool_transition_reset": resets})
+                     "elapsed_ms": res.diag.get("elapsed_ms"), "pool_transition_reset": resets,
+                     "pool_transition_detail": detail})
     return {"data_version": dv, "days": days, "factors": fstat, "params_sha": sha,
             "entrant_warnings": [bad[sid] for sid in sorted(bad)]}

@@ -37,6 +37,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      # 全歷史不可改淺層：build_trial.py 的 scores_ref 用 `git log -1 -- data/scores/<T>.json` 找最後寫分數檔的 commit，
+      # 再從它的父 commit 補回被修剪的原料包；長假後 T 可能落在很多 commit 之前，淺層 clone 會找不到而讓試算轉紅。
+      # （collect-events.yml 不讀歷史，已改淺層。）
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0

@@ -357,6 +357,11 @@ def test_collect_workflow_yaml():
     assert job["timeout-minutes"] == 15
     steps = job["steps"]
     assert any(s.get("uses", "").startswith("actions/setup-python") and s["with"]["python-version"] == "3.12" for s in steps)
+    # 收集器不讀 git 歷史 → 淺層 checkout；daily.yml 要全歷史（build_trial 的 scores_ref），兩邊各自釘住
+    co = next(s for s in steps if s.get("uses", "").startswith("actions/checkout"))
+    assert co["with"]["fetch-depth"] == 1
+    daily = yaml.safe_load((ROOT / ".github/workflows/daily.yml").read_text(encoding="utf-8"))["jobs"]["daily"]["steps"]
+    assert next(s for s in daily if s.get("uses", "").startswith("actions/checkout"))["with"]["fetch-depth"] == 0
     run_step = next(s for s in steps if "collect_events.py" in (s.get("run") or ""))
     assert "secrets." not in yaml.safe_dump(d) and "env" in run_step and "--band" in run_step["run"]
     # band 由 github.event.schedule 經 env CRON_EXPR 進腳本；所有 run: 區塊零 ${{

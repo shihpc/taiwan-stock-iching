@@ -47,9 +47,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # 淺層 checkout（只取最新 commit）：收集器只讀寫工作區的 data/events／runs/collect，不讀 git 歷史；
+      # 下面 commit 步驟的 `git pull --rebase` 在淺層 clone 照常運作（遠端新 commit 的父鏈接回本班的 HEAD）。
+      # 全歷史約 200MB，每班 checkout 曾佔整班一半以上時間。daily.yml 仍要全歷史，理由寫在該檔 checkout 處。
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

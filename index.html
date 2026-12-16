@@ -136,7 +136,7 @@
   /* 模型換版標示（docs/P4-PREVIEW.md §9）：一律中性灰，不用紅黃綠——換版不是資料異常，只是「前後不可直接比較」 */
   .mvnote{white-space:normal;overflow-wrap:anywhere;margin-top:12px}
   .stat.mvmix{border-style:dashed}
-  /* P4-S 頂列狀態詞（§15）：綠＝正常、黃＝等待資料發布／部分降級、灰＝查詢失敗（未知）／休市定格；不用紅色 */
+  /* P4-S 頂列狀態詞（§15）：綠＝正常、黃＝等待資料發布／部分降級、灰＝查詢失敗（未知）／休市定格／每日班未完成；不用紅色 */
   .stat.st-ok b{color:var(--ok)}
   .stat.st-warn b{color:var(--warn)}
   .stat.st-unk b{color:var(--muted)}
@@ -379,7 +379,7 @@
      使用者 2026-10-10 指示（§2 P7 註記、§12.9）：常駐 #stats 只留「資料日」與觸發時的警示格（目前唯一一種＝同日混有多個 model_version 的 .stat.mvmix）；
      其餘格與 #siteVer 收進預設收合的 details「資料版本資訊」（#statsMore）。calibrated 狀態另由 #disc「說明」內的校準句表達 -->
 <!-- P4-S（§15）：#stPill＝常駐狀態詞（資料日之後、唯一新增的常駐格）；#stGen＝status.json 的 generated_at（收在資料版本資訊）；
-     #stNote＝只有 waiting／degraded 時才出現的一行說明 -->
+     #stNote＝只有 waiting／degraded／halted 時才出現的一行說明 -->
 <div class="stats"><span id="stats" class="statsin"></span><span class="stat" id="stPill" hidden></span><details class="statsmore" id="statsMore"><summary>資料版本資訊</summary><div class="stats"><span id="statsMoreIn" class="statsin"></span><span class="stat" id="stGen" hidden></span><span class="stat" id="siteVer" hidden></span></div></details></div>
 <div class="notice stnote" id="stNote" hidden></div>
 
@@ -2713,8 +2713,10 @@ document.getElementById("main").addEventListener("input", e => {
 // 狀態詞語意：waiting→等待資料發布（黃）；degraded→部分降級（黃）；今天休市且資料日＝前一交易日→休市定格（灰）；
 // ok 且資料日 ≥ 最近應有資料日（台北交易日 23:45 後＝今日，否則前一交易日）→正常（綠）；ok 但落後→等待資料發布（黃）；
 // status.json 讀不到／壞檔／schema≠1／date 與 latest.json 不同→查詢失敗（未知）（灰）。不用紅色、不新增判級。
+// halted（§35：每日班步驟失敗時由 daily.yml 寫入；date 仍是上次成功的資料日）→每日班未完成（灰，沿用 st-unk、不新增判級）；
+// 說明行由 halt 欄自組（逐欄型別檢查，欄位不合就只講資料停在哪一天）。
 let STATUS = null, STATUS_ERR = false;
-const ST_SET = new Set(["ok", "waiting", "degraded"]);
+const ST_SET = new Set(["ok", "waiting", "degraded", "halted"]);
 const ST_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ST_GEN_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$/;
 const ST_DUE_HM = "23:45";
@@ -2782,6 +2784,8 @@ function siteStatus(){
   const S = STATUS;
   if (!statusValid(S)) return { t:"查詢失敗（未知）", c:"st-unk",
     tip:"讀不到狀態檔（data/web/status.json）或內容與本頁資料日不符；只表示無法確認狀態，不推斷原因、不代表資料有誤" };
+  if (S.status === "halted") return { t:"每日班未完成", c:"st-unk",
+    tip:"最近的每日班未能完成，資料停在上次成功的資料日；只表示排程未完成，不代表已顯示的資料有誤" };
   if (S.status === "waiting") return { t:"等待資料發布", c:"st-warn", tip:"最新交易日的核心資料尚未齊全，維持最後有效卦" };
   if (S.status === "degraded") return { t:"部分降級", c:"st-warn", tip:"每日班有部分項目未完成或檢查有缺，見下方說明" };
   const now = taipeiNow(), today = now.d;
@@ -2795,6 +2799,15 @@ function siteStatus(){
 }
 function statusNoteText(S){
   if (!statusValid(S) || S.status === "ok") return "";
+  if (S.status === "halted"){
+    const H = S.halt && typeof S.halt === "object" && !Array.isArray(S.halt) ? S.halt : null;
+    const runs = H && Number.isInteger(H.runs) && H.runs >= 1 && H.runs <= 99999 ? H.runs : null;
+    const since = H && typeof H.since === "string" && ST_GEN_RE.test(H.since) ? H.since : null;
+    const bits = [];
+    if (runs !== null) bits.push(`連續 ${runs} 班`);
+    if (since !== null) bits.push(`自 ${since.slice(5, 10)} ${since.slice(11, 16)} 起`);
+    return `每日班未完成${bits.length ? `（${bits.join("，")}）` : ""}；資料停在 ${S.date}。`;
+  }
   const parts = [];
   if (S.status === "waiting" && S.waiting && typeof S.waiting === "object"){
     const wd = typeof S.waiting.date === "string" && ST_DATE_RE.test(S.waiting.date) ? S.waiting.date : "最新交易日";

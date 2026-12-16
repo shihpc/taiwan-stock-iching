@@ -4,7 +4,8 @@
     python3 scripts/daily_run.py                       # T＝台北今日；補跑狀態 last_date 之後的每個交易日（上限 --max-days）
     python3 scripts/daily_run.py --date 2026-09-15     # 指定 T（補跑／重跑用；仍會先補中間缺的交易日）
 
-回傳碼：0＝完成／no-op／核心資料未齊已寫 waiting；2＝設定或資料錯誤（訊息在 stderr）。
+回傳碼：0＝完成／no-op／核心資料未齊已寫 waiting；2＝設定或資料錯誤（stderr 一行 `[daily 中止] <類別>…`；帶 `--summary-out` 時另寫中止摘要
+`{status:"aborted", error_class, last_date, upto}`，不含例外內容）。
 token：`FINMIND_TOKEN` 環境變數（Actions secret）或 `--env-file`。**不印 token、不寫進任何檔**。
 產出檔（由 workflow 一個 commit 收）：`runs/collect/<T>-daily.json.gz`、`data/pool.json`／`factors.json`／`fundamentals.json`／
 `calendar_*.json`、`data/scores/<T>.json`、`data/state/cross.json`；未齊時只有 `runs/collect/<T>-waiting.json`
@@ -48,6 +49,43 @@ def write_summary(path: Path, summary: dict) -> None:
         print(f"[daily 摘要] 寫不出 {path}：{type(e).__name__}: {e}（rc 不變；build_status 會標 summary_missing）", file=sys.stderr)
 
 
+# 中止訊息（鐵律 1「log 不印例外內容」；docs/P4-PREVIEW.md §35）：只有本專案自訂、訊息由自己組成的例外才印內容
+# （診斷需要，例「排名池不一致 ['7710']」）；其餘（OSError／ValueError／FinMindError／TwseError／requests 類）只印類別。
+# 自訂例外若是 `raise X(...) from e` 包了上游例外（訊息多半夾帶 `{e}`），或訊息含網址樣式，同樣只印類別（附上游類別名）。
+OWN_ERRORS = (DP.DailyPipelineError, DC.DailyCoreError, DF.DailyFetchError, ReplayDriverError, RS.ReplayStateError,
+              B.BundleError, FeatureStoreError, FundamentalsError)
+_URLISH = ("://", "http", "www.")
+ABORT_MSG_MAX = 2000
+
+
+def abort_message(e: BaseException) -> str:
+    name = type(e).__name__
+    if not isinstance(e, OWN_ERRORS):
+        return f"{name}（例外內容不印；只印類別）"
+    cause = e.__cause__ or (None if e.__suppress_context__ else e.__context__)
+    if cause is not None:
+        return f"{name}（上游 {type(cause).__name__}；例外內容不印）"
+    msg = str(e)
+    if any(t in msg.lower() for t in _URLISH):
+        return f"{name}（訊息含網址樣式；例外內容不印）"
+    return f"{name}: {msg[:ABORT_MSG_MAX]}"
+
+
+def _state_last_date(root: Path) -> str | None:
+    """狀態快照的 last_date（讀不到／形狀不對 → None）；只為中止摘要，任何失敗都吞掉。"""
+    try:
+        d = json.loads((root / DC.STATE_FILE).read_text(encoding="utf-8")).get("last_date")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return d if isinstance(d, str) and len(d) == 10 else None
+
+
+def abort_summary(root: Path, e: BaseException, upto: str | None) -> dict:
+    """中止摘要：只有類別名與日期，**不含例外內容與網址**（會被 build_status.py 讀、類別名會進 status.json）。"""
+    return {"status": "aborted", "error_class": type(e).__name__, "last_date": _state_last_date(root),
+            "upto": upto if isinstance(upto, str) and len(upto) == 10 else None}
+
+
 def run(args, fetcher: DF.Fetcher | None = None) -> int:
     root = Path(args.root)
     upto = args.date or CFG.taipei_today_str()
@@ -66,7 +104,9 @@ def run(args, fetcher: DF.Fetcher | None = None) -> int:
         return 0
     except (DP.DailyPipelineError, DC.DailyCoreError, DF.DailyFetchError, ReplayDriverError, RS.ReplayStateError,
             B.BundleError, FeatureStoreError, FundamentalsError, FinMindError, T.TwseError, OSError, ValueError) as e:
-        print(f"[daily 中止] {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"[daily 中止] {abort_message(e)}", file=sys.stderr)
+        if args.summary_out:                                            # docs/P4-PREVIEW.md §35：中止摘要給 build_status.py --aborted
+            write_summary(Path(args.summary_out), abort_summary(root, e, upto))
         return 2
 
 

@@ -22,6 +22,7 @@ import daily_gate as G  # noqa: E402
 
 WF = ROOT / ".github" / "workflows" / "daily.yml"
 FP = "a" * 64
+DFP = "d" * 64
 TPE = dt.timezone(dt.timedelta(hours=8))
 
 
@@ -31,15 +32,19 @@ def T(s: str) -> dt.datetime:
 
 def halted(error_class="DailyCoreError", gate="default", **halt_kw) -> dict:
     if gate == "default":
-        gate = {"shift_day": "2026-12-08", "code_fp": FP, "last_date": "2026-11-25"}
+        gate = {"shift_day": "2026-12-08", "code_fp": FP, "data_fp": DFP, "last_date": "2026-11-25"}
     h = {"since": "2026-12-08T22:31:05+08:00", "runs": 1, "error_class": error_class, "gate": gate,
          "last_ok_generated_at": "2026-12-07T23:40:00+08:00", "prev_status": "ok"}
     h.update(halt_kw)
     return {"schema": 1, "status": "halted", "date": "2026-11-25", "generated_at": "2026-12-08T22:31:05+08:00", "halt": h}
 
 
-def dec(status, now="2026-12-08T23:30:00", fp=FP, ld="2026-11-25", **kw):
-    return G.decide(status, now=T(now), code_fp=fp, last_date=ld, **kw)
+def dec(status, now="2026-12-08T23:30:00", fp=FP, ld="2026-11-25", dfp=DFP, **kw):
+    return G.decide(status, now=T(now), code_fp=fp, data_fp=dfp, last_date=ld, **kw)
+
+
+def gate_of(shift_day, **kw):
+    return {"shift_day": shift_day, "code_fp": FP, "data_fp": DFP, "last_date": "2026-11-25", **kw}
 
 
 # ---------------------------------------------------------------------------
@@ -75,7 +80,7 @@ def test_next_shift_day_first_run_runs():
     skip, why, failopen = dec(halted(), now="2026-12-09T22:30:00")
     assert not skip and not failopen and "班次日已換" in why
     # 週五晚首班失敗 → 週六早三班略過 → 週一晚實跑
-    fri = halted(gate={"shift_day": "2026-12-11", "code_fp": FP, "last_date": "2026-11-25"})
+    fri = halted(gate=gate_of("2026-12-11"))
     assert all(dec(fri, now=n)[0] for n in ("2026-12-11T23:30:00", "2026-12-12T07:10:00", "2026-12-12T08:45:00"))
     assert not dec(fri, now="2026-12-14T22:30:00")[0]
 
@@ -100,6 +105,8 @@ def test_fingerprint_or_data_date_changed_runs():
     assert not skip and "指紋已變" in why and not fo
     skip, why, fo = dec(halted(), ld="2026-11-26")
     assert not skip and "資料日已前進" in why and not fo
+    skip, why, fo = dec(halted(), dfp="e" * 64)
+    assert not skip and "資料指紋已變" in why and not fo
 
 
 def test_force_and_manual_date_always_run():
@@ -112,22 +119,62 @@ def test_force_and_manual_date_always_run():
 @pytest.mark.parametrize("status", [
     None, [], "x", 3, {}, {"schema": "1", "status": "halted"}, {"schema": True, "status": "halted"}, {"schema": 2, "status": "halted"},
     {"schema": 1, "status": "halted"}, {"schema": 1, "status": "halted", "halt": None}, {"schema": 1, "status": "halted", "halt": [1]},
-    halted(gate=[]), halted(gate="x"), halted(gate={}), halted(gate={"shift_day": "2026-12-08", "code_fp": FP}),
-    halted(gate={"shift_day": 20261208, "code_fp": FP, "last_date": "2026-11-25"}),
-    halted(gate={"shift_day": "2026-12-08", "code_fp": "abc", "last_date": "2026-11-25"}),
-    halted(gate={"shift_day": "2026-12-08", "code_fp": FP.upper(), "last_date": "2026-11-25"}),
-    halted(gate={"shift_day": "2026-12-08", "code_fp": FP, "last_date": None}),
-    halted(gate={"shift_day": "2026/12/08", "code_fp": FP, "last_date": "2026-11-25"}),
-    halted(gate=True),
+    halted(gate=[]), halted(gate="x"), halted(gate={}), halted(gate={"shift_day": "2026-12-08", "code_fp": FP, "data_fp": DFP}),
+    halted(gate=gate_of(20261208)), halted(gate=gate_of("2026-12-08", code_fp="abc")),
+    halted(gate=gate_of("2026-12-08", code_fp=FP.upper())), halted(gate=gate_of("2026-12-08", last_date=None)),
+    halted(gate=gate_of("2026/12/08")), halted(gate=True),
+    halted(gate={"shift_day": "2026-12-08", "code_fp": FP, "last_date": "2026-11-25"}),          # 舊格式（沒有 data_fp）＝不合格
+    halted(gate=gate_of("2026-12-08", data_fp=None)), halted(gate=gate_of("2026-12-08", data_fp="abc")),
+    # 結尾換行不得通過（\Z）
+    halted(gate=gate_of("2026-12-08\n")), halted(gate=gate_of("2026-12-08", code_fp=FP + "\n")),
+    halted(gate=gate_of("2026-12-08", data_fp=DFP + "\n")), halted(gate=gate_of("2026-12-08", last_date="2026-11-25\n")),
 ])
 def test_fail_open_on_bad_status(status):
     skip, why, fo = dec(status)
     assert not skip and fo, why
 
 
+@pytest.mark.parametrize("now", ["2026-12-09T10:00:00", "2026-12-09T11:50:00", "2026-12-08T22:29:59"])
+def test_outside_schedule_window_always_runs(now):
+    """排程時段外起跑的班不略過（即使班次日、指紋、資料日全都相符）。"""
+    g = gate_of(G.shift_day(T(now)))
+    skip, why, fo = dec(halted(gate=g), now=now)
+    assert not skip and "不在排程時段" in why and not fo
+    assert dec(halted(gate=gate_of("2026-12-08")), now="2026-12-09T09:59:59")[0]
+
+
 def test_fail_open_when_fingerprint_or_state_unreadable():
     assert dec(halted(), fp=None) == (False, "程式指紋算不出", True)
     assert dec(halted(), ld=None) == (False, "狀態快照的資料日讀不到", True)
+    assert dec(halted(), dfp=None) == (False, "資料指紋算不出", True)
+
+
+def test_regexes_reject_trailing_newline():
+    for rx, ok in ((G.DATE_RE, "2026-12-08"), (G.FP_RE, FP), (G.GEN_RE, "2026-12-08T22:31:05+08:00"), (G.OBJ_RE, "a" * 40),
+                   (BS.ERR_CLASS_RE, "DailyCoreError")):
+        assert rx.match(ok) and not rx.match(ok + "\n") and not rx.match("x" + ok + "!"), rx.pattern
+    assert G.BUNDLE_RE.match("2026-12-08-daily.json.gz") and not G.BUNDLE_RE.match("2026-12-08-daily.json.gz\n")
+    assert not G.BUNDLE_RE.match("2026-12-08-am.json") and not G.BUNDLE_RE.match("2026-12-08-verify.json")
+
+
+def test_error_class_with_trailing_newline_dropped(tmp_path):
+    sp = tmp_path / "abort.json"
+    sp.write_text(json.dumps({"status": "aborted", "error_class": "DailyCoreError\n"}), encoding="utf-8")
+    assert BS.abort_error_class(sp) is None
+    sp.write_text(json.dumps({"status": "aborted", "error_class": "DailyCoreError"}), encoding="utf-8")
+    assert BS.abort_error_class(sp) == "DailyCoreError"
+
+
+@pytest.mark.parametrize("started,ok", [
+    ("2026-12-08T22:30:00+08:00", True), ("2026-12-08T22:29:59+08:00", False), ("2026-12-08T23:30:00+08:00", True),
+    ("2026-12-09T00:00:00+08:00", True), ("2026-12-09T07:10:00+08:00", True), ("2026-12-09T08:45:00+08:00", True),
+    ("2026-12-09T09:59:59+08:00", True), ("2026-12-09T10:00:00+08:00", False), ("2026-12-09T11:50:00+08:00", False),
+    ("2026-12-09T12:05:00+08:00", False), ("2026-12-09T15:00:00+08:00", False), ("2026-12-09T21:59:00+08:00", False),
+    ("2026-12-09T22:00:00+08:00", False), (None, False), ("", False), ("2026-12-08 22:30", False), ("2026-12-08T22:30:00Z", False),
+    ("2026-12-08T22:30:00+08:00\n", False), (20261208, False),
+])
+def test_start_eligible_window(started, ok):
+    assert G.start_eligible(started) is ok
 
 
 def test_skip_message_tolerates_bad_cosmetic_fields():
@@ -147,14 +194,19 @@ def test_non_retryable_list_is_single_strict_entry():
 
 
 def test_make_gate_only_for_non_retryable_with_complete_inputs():
-    now = T("2026-12-09T07:10:00")
-    assert G.make_gate("DailyCoreError", now, FP, "2026-11-25") == {"shift_day": "2026-12-08", "code_fp": FP, "last_date": "2026-11-25"}
+    sd, st = "2026-12-08", "2026-12-09T07:10:00+08:00"
+    mk = lambda ec="DailyCoreError", sd=sd, st=st, fp=FP, dfp=DFP, ld="2026-11-25": G.make_gate(ec, sd, st, fp, dfp, ld)  # noqa: E731
+    assert mk() == {"shift_day": "2026-12-08", "code_fp": FP, "data_fp": DFP, "last_date": "2026-11-25"} and G.valid_gate(mk())
     for ec in ("ConnectionError", "OSError", "ValueError", "FinMindError", "TwseError", "DailyFetchError", None, 3, "dailycoreerror"):
-        assert G.make_gate(ec, now, FP, "2026-11-25") is None, ec
-    assert G.make_gate("DailyCoreError", now, None, "2026-11-25") is None
-    assert G.make_gate("DailyCoreError", now, FP, None) is None
-    assert G.make_gate("DailyCoreError", now, "zz", "2026-11-25") is None
-    assert G.valid_gate(G.make_gate("DailyCoreError", now, FP, "2026-11-25"))
+        assert mk(ec=ec) is None, ec
+    assert mk(fp=None) is None and mk(ld=None) is None and mk(fp="zz") is None and mk(dfp=None) is None and mk(dfp="zz") is None
+    # 班次日與起跑時刻由閘門步驟傳入：缺、不合、彼此不一致、或起跑不在排程時段 → 不給資格
+    assert mk(sd=None) is None and mk(st=None) is None and mk(sd="") is None and mk(st="") is None
+    assert mk(sd="2026-12-09") is None                                    # 與起跑時刻推得的班次日不一致
+    assert mk(sd="2026-12-09", st="2026-12-09T11:50:00+08:00") is None    # 路徑 a：近午起跑
+    assert mk(sd="2026-12-09", st="2026-12-09T12:05:00+08:00") is None    # 路徑 b：延遲到午後
+    assert mk(sd="2026-12-09", st="2026-12-09T15:00:00+08:00") is None    # 路徑 c：下午手動
+    assert mk(sd="2026-12-09", st="2026-12-09T22:30:00+08:00") is not None
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +226,15 @@ def make_repo(tmp: Path, last_date="2026-11-25") -> Path:
     (r / "docs/a.md").write_text("doc\n", encoding="utf-8")
     (r / "index.html").write_text("<html></html>\n", encoding="utf-8")
     (r / "runs/x.txt").write_text("x\n", encoding="utf-8")
-    (r / "runs/collect/keep.txt").write_text("k\n", encoding="utf-8")
+    (r / "runs/collect/.gitkeep").write_text("", encoding="utf-8")
+    (r / "runs/collect" / f"{last_date}-daily.json.gz").write_bytes(b"bundle-1")
+    (r / "runs/collect" / f"{last_date}-am.json").write_text("{}\n", encoding="utf-8")
+    (r / "data/events").mkdir()
+    (r / "data/events/a.json").write_text("{}\n", encoding="utf-8")
+    (r / "data/entrants").mkdir()
+    (r / "data/entrants/1234.json.gz").write_bytes(b"e")
+    for f in ("pool.json", "factors.json", "fundamentals.json", "calendar_tpe.json", "calendar_us.json"):
+        (r / "data" / f).write_text("{}\n", encoding="utf-8")
     (r / "requirements-dev.txt").write_text("numpy\n", encoding="utf-8")
     shutil.copy(WF, r / ".github/workflows/daily.yml")
     for f in ("daily_gate.py", "build_status.py"):
@@ -199,11 +259,34 @@ def test_fingerprint_scope_and_determinism(tmp_path):
     r = make_repo(tmp_path)
     fp0 = G.code_fingerprint(r)
     assert G.FP_RE.match(fp0) and G.code_fingerprint(r) == fp0 and G.head_last_date(r) == "2026-11-25"
-    # 範圍外：docs／data／runs／index.html 的 commit 不改指紋
-    for f, txt in (("docs/a.md", "doc2\n"), ("index.html", "<html>2</html>\n"), ("runs/x.txt", "y\n"), ("data/web/latest.json", "{}\n")):
+    dfp0 = G.data_fingerprint(r)
+    assert G.FP_RE.match(dfp0) and G.data_fingerprint(r) == dfp0 and dfp0 != fp0
+    # 兩個指紋都不管的：docs／index.html／runs 其他檔／data/web（中止 commit）／data/events 與 runs/collect 的非原料包（collect-events）
+    for f, txt in (("docs/a.md", "doc2\n"), ("index.html", "<html>2</html>\n"), ("runs/x.txt", "y\n"), ("data/web/latest.json", "{}\n"),
+                   ("data/web/status.json", "{}\n"), ("data/events/a.json", "[1]\n"), ("data/events/new.json", "[]\n"),
+                   ("runs/collect/2026-11-25-am.json", "[2]\n"), ("runs/collect/2026-11-26-verify.json", "{}\n"),
+                   ("runs/collect/2026-11-26-1830.json", "{}\n"), ("data/limits/x.json", "{}\n"), ("data/pick/x.json", "{}\n"),
+                   ("runs/trial/x.json.gz", "t\n")):
+        (r / f).parent.mkdir(parents=True, exist_ok=True)
         (r / f).write_text(txt, encoding="utf-8")
-        git(r, "commit", "-q", "-am", "out of scope")
+        git(r, "add", "-A")
+        git(r, "commit", "-q", "-m", "out of scope")
+        assert G.code_fingerprint(r) == fp0 and G.data_fingerprint(r) == dfp0, f
+    # 資料指紋範圍內：每日班的資料輸入逐一改都會變；程式指紋不變
+    seen_d = {dfp0}
+    for f in ("data/pool.json", "data/factors.json", "data/fundamentals.json", "data/calendar_tpe.json", "data/calendar_us.json",
+              "data/state/cross.json", "data/entrants/9999.json.gz", "data/scores/2026-11-26.json", "runs/collect/2026-11-26-daily.json.gz",
+              "runs/collect/2026-11-25-daily.json.gz"):
+        with (r / f).open("a", encoding="utf-8") as fh:
+            fh.write(" ")
+        git(r, "add", "-A")
+        git(r, "commit", "-q", "-m", f)
+        seen_d.add(G.data_fingerprint(r))
         assert G.code_fingerprint(r) == fp0, f
+    assert len(seen_d) == 11 and None not in seen_d
+    git(r, "rm", "-rq", "data/entrants")                                  # 選用路徑不存在：記 absent、仍算得出
+    git(r, "commit", "-q", "-m", "rm entrants")
+    assert G.FP_RE.match(G.data_fingerprint(r)) and G.data_fingerprint(r) not in seen_d
     # 未 commit 的工作區變更不影響（只看 HEAD）；HEAD 資料日同
     (r / "src/iching/core.py").write_text("X = 2\n", encoding="utf-8")
     (r / "data/state/cross.json").write_text(json.dumps({"last_date": "2026-11-26"}), encoding="utf-8")
@@ -224,11 +307,13 @@ def test_fingerprint_scope_and_determinism(tmp_path):
     git(tmp_path, "clone", "-q", "--depth", "1", f"file://{r}", str(sh))
     assert git(sh, "rev-parse", "--is-shallow-repository").strip() == "true"
     assert G.code_fingerprint(sh) == G.code_fingerprint(r) and G.head_last_date(sh) == "2026-11-25"
+    assert G.data_fingerprint(sh) == G.data_fingerprint(r)
     # 路徑缺一條 / 非 git 目錄 → None
     git(r, "rm", "-q", "requirements-dev.txt")
     git(r, "commit", "-q", "-m", "rm")
     assert G.code_fingerprint(r) is None
     assert G.code_fingerprint(tmp_path / "nowhere") is None and G.head_last_date(tmp_path / "nowhere") is None
+    assert G.data_fingerprint(tmp_path / "nowhere") is None
 
 
 @needs_git
@@ -246,7 +331,10 @@ def run_cli(r: Path, now: str, *extra: str) -> tuple[str, str]:
     p = subprocess.run([sys.executable, str(r / "scripts/daily_gate.py"), "--root", str(r), "--now", now, "--github-output", str(out), *extra],
                        capture_output=True, text=True)
     assert p.returncode == 0 and p.stderr == "", p.stderr
-    return out.read_text(encoding="utf-8"), p.stdout
+    lines = out.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3 and lines[1].startswith("shift_day=") and lines[2].startswith("started_at="), lines
+    assert G.DATE_RE.match(lines[1][10:]) and G.GEN_RE.match(lines[2][11:])
+    return lines[0] + "\n", p.stdout
 
 
 def write_abort(r: Path, ec: str) -> Path:
@@ -261,9 +349,11 @@ def test_cli_end_to_end_with_build_status(tmp_path):
     assert run_cli(r, "2026-12-08T22:30:00")[0] == "skip=0\n"                                      # 正常狀態：實跑、非 warning
     assert "::warning::" not in run_cli(r, "2026-12-08T22:30:00")[1]
     sp = write_abort(r, "DailyCoreError")
-    assert BS.main(["--root", str(r), "--aborted", "--summary", str(sp), "--now", "2026-12-08T22:31:05+08:00"]) == 0
+    assert BS.main(["--root", str(r), "--aborted", "--summary", str(sp), "--now", "2026-12-08T22:31:05+08:00",
+                    "--gate-shift-day", "2026-12-08", "--gate-started", "2026-12-08T22:30:10+08:00"]) == 0
     S = json.loads((r / "data/web/status.json").read_text(encoding="utf-8"))
-    assert S["halt"]["gate"] == {"shift_day": "2026-12-08", "code_fp": G.code_fingerprint(r), "last_date": "2026-11-25"}
+    assert S["halt"]["gate"] == {"shift_day": "2026-12-08", "code_fp": G.code_fingerprint(r), "data_fp": G.data_fingerprint(r),
+                                 "last_date": "2026-11-25"}
     assert S["note"] == "每日班未完成（需人工處理，今日已暫停重試；連續 1 班，自 12-08 22:31 起）；資料停在 2026-11-25。"
     assert set(S["halt"]) == {"since", "runs", "error_class", "last_ok_generated_at", "prev_status", "gate"} and S["schema"] == 1
     git(r, "commit", "-q", "-am", "daily: halted")                                                # status.json 在 data/，不改指紋
@@ -278,7 +368,7 @@ def test_cli_end_to_end_with_build_status(tmp_path):
     (r / "src/iching/core.py").write_text("X = 3\n", encoding="utf-8")
     git(r, "commit", "-q", "-am", "fix")
     o, log = run_cli(r, "2026-12-08T23:30:00")
-    assert o == "skip=0\n" and "指紋已變" in log
+    assert o == "skip=0\n" and "程式指紋已變" in log
     # 壞狀態檔 / 不存在 → fail-open（warning、skip=0、rc 0）
     for bad in ("{", "[]", ""):
         (r / "data/web/status.json").write_text(bad, encoding="utf-8")
@@ -292,8 +382,10 @@ def test_cli_end_to_end_with_build_status(tmp_path):
 def test_build_status_gate_variants(tmp_path):
     r = make_repo(tmp_path)
 
-    def aborted(ec, now, *extra):
-        assert BS.main(["--root", str(r), "--aborted", "--summary", str(write_abort(r, ec)), "--now", now, *extra]) == 0
+    def aborted(ec, now, *extra, started="same"):
+        st = now if started == "same" else started
+        g = [] if st is None else ["--gate-shift-day", G.shift_day(dt.datetime.fromisoformat(st)), "--gate-started", st]
+        assert BS.main(["--root", str(r), "--aborted", "--summary", str(write_abort(r, ec)), "--now", now, *g, *extra]) == 0
         return json.loads((r / "data/web/status.json").read_text(encoding="utf-8"))
     a = aborted("ConnectionError", "2026-12-08T22:31:05+08:00")
     assert a["halt"]["gate"] is None and a["note"] == "每日班未完成（連續 1 班，自 12-08 22:31 起）；資料停在 2026-11-25。"
@@ -305,10 +397,24 @@ def test_build_status_gate_variants(tmp_path):
     assert d["halt"]["gate"]["shift_day"] == "2026-12-09" and d["halt"]["runs"] == 4 and d["halt"]["since"] == a["halt"]["since"]
     e = aborted("OSError", "2026-12-09T23:31:00+08:00")                                            # 之後換成可重試錯誤 → 資格消失
     assert e["halt"]["gate"] is None and e["halt"]["runs"] == 5
+    # 閘門步驟沒傳值（output 缺）／傳空字串 → 無資格
+    assert aborted("DailyCoreError", "2026-12-10T22:31:00+08:00", started=None)["halt"]["gate"] is None
+    assert BS.main(["--root", str(r), "--aborted", "--summary", str(write_abort(r, "DailyCoreError")), "--now", "2026-12-10T23:31:00+08:00",
+                    "--gate-shift-day", "", "--gate-started", ""]) == 0
+    assert json.loads((r / "data/web/status.json").read_text(encoding="utf-8"))["halt"]["gate"] is None
+    # 路徑 a：11:50 起跑、12:05 才寫 halted → 無資格（不會寫成當天的班次日）；路徑 b／c：午後起跑 → 無資格
+    for st, now in (("2026-12-11T11:50:00+08:00", "2026-12-11T12:05:00+08:00"), ("2026-12-11T12:05:00+08:00", "2026-12-11T12:10:00+08:00"),
+                    ("2026-12-11T15:00:00+08:00", "2026-12-11T15:05:00+08:00")):
+        assert aborted("DailyCoreError", now, started=st)["halt"]["gate"] is None, st
+    # 09:55 起跑、10:20 才寫：資格照給，但班次日是起跑當下的（前一晚），不是寫檔當下的
+    g = aborted("DailyCoreError", "2026-12-12T10:20:00+08:00", started="2026-12-12T09:55:00+08:00")["halt"]["gate"]
+    assert g["shift_day"] == "2026-12-11"
+    g = aborted("DailyCoreError", "2026-12-13T00:10:00+08:00", started="2026-12-12T23:58:00+08:00")["halt"]["gate"]
+    assert g["shift_day"] == "2026-12-12"
     # HEAD 狀態快照讀不到 → 無資格（fail-open）
     (r / "data/state/cross.json").write_text("{}", encoding="utf-8")
     git(r, "commit", "-q", "-am", "bad state")
-    assert aborted("DailyCoreError", "2026-12-10T22:31:00+08:00")["halt"]["gate"] is None
+    assert aborted("DailyCoreError", "2026-12-13T22:31:00+08:00")["halt"]["gate"] is None
     # Worker `ichingStatusFields` 讀的欄位形狀不變
     assert type(e["schema"]) is int and BS.DATE_RE.match(e["date"]) and BS.GEN_RE.match(e["generated_at"]) and isinstance(e["degraded"], list)
 
@@ -323,8 +429,32 @@ def test_build_status_gate_survives_git_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(G, "code_fingerprint", boom)
     sp = tmp_path / "abort.json"
     sp.write_text(json.dumps({"status": "aborted", "error_class": "DailyCoreError"}), encoding="utf-8")
-    assert BS.main(["--root", str(r), "--aborted", "--summary", str(sp), "--now", "2026-12-08T22:31:05+08:00"]) == 0
+    assert BS.main(["--root", str(r), "--aborted", "--summary", str(sp), "--now", "2026-12-08T22:31:05+08:00",
+                    "--gate-shift-day", "2026-12-08", "--gate-started", "2026-12-08T22:30:10+08:00"]) == 0
     assert json.loads((r / "data/web/status.json").read_text(encoding="utf-8"))["halt"]["gate"] is None
+
+
+def test_main_catch_all_fails_open(tmp_path, monkeypatch, capsys):
+    """閘門自身拋未預期例外：warning（只印類別）、skip=0、rc 0。"""
+    out = tmp_path / "o.txt"
+
+    def boom(*a, **k):
+        raise RuntimeError("secret detail https://example.invalid")
+    monkeypatch.setattr(G, "evaluate", boom)
+    assert G.main(["--root", str(tmp_path), "--now", "2026-12-08T23:30:00+08:00", "--github-output", str(out)]) == 0
+    lines = out.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "skip=0" and lines[1:] == ["shift_day=2026-12-08", "started_at=2026-12-08T23:30:00+08:00"]
+    o = capsys.readouterr()
+    assert o.out.startswith("::warning::[gate] 閘門自身出錯（RuntimeError）") and "secret" not in o.out + o.err and "example" not in o.out + o.err
+    # 連時鐘都壞：一樣 skip=0、rc 0（不輸出班次日 → 中止步驟不給資格）
+    monkeypatch.setattr(G, "parse_now", boom)
+    out.write_text("", encoding="utf-8")
+    assert G.main(["--root", str(tmp_path), "--github-output", str(out)]) == 0 and out.read_text(encoding="utf-8") == "skip=0\n"
+    # 對照：evaluate 正常回傳略過時才會是 skip=1（確認上面不是恆為 0）
+    monkeypatch.undo()
+    monkeypatch.setattr(G, "evaluate", lambda *a, **k: (True, "x", False))
+    out.write_text("", encoding="utf-8")
+    assert G.main(["--root", str(tmp_path), "--github-output", str(out)]) == 0 and out.read_text(encoding="utf-8").startswith("skip=1\n")
 
 
 # ---------------------------------------------------------------------------
@@ -608,7 +738,7 @@ STUB_NOOP = "import sys\nsys.exit(0)\n"
 class Sim:
     """把 daily.yml 的步驟依序執行：`if` 用 gh_eval 求值、`run` 區塊原文交給 `bash -e`（GitHub 的預設 shell 是 `bash -e {0}`；
     `uses:` 步驟與 pip 安裝不執行、只記錄是否會跑）。為了注入時鐘，區塊內 `daily_gate.py --root .`／`build_status.py --root . --aborted`
-    兩處各補 `--now "$SIM_NOW"`；commit 訊息的 `date` 不影響判斷。"""
+    兩處各補 `--now`（起跑時刻與中止時刻可分開給）；commit 訊息的 `date` 不影響判斷。"""
 
     def __init__(self, tmp: Path):
         self.tmp = tmp
@@ -651,7 +781,7 @@ class Sim:
         git(c, "commit", "-q", "-m", msg)
         git(c, "push", "-q", "origin", "HEAD:main")
 
-    def run(self, now: str, mode: str, inputs: dict | None = None) -> dict:
+    def run(self, now: str, mode: str, inputs: dict | None = None, abort_now: str | None = None) -> dict:
         """一次 workflow run：全新 checkout（比照 actions/checkout）→ 逐步執行。"""
         self.mode.write_text(mode, encoding="utf-8")
         co = self.tmp / f"run{len(list(self.tmp.glob('run*')))}"
@@ -672,11 +802,11 @@ class Sim:
             if "run" not in s or lb == "pip":
                 continue
             script = s["run"].replace("scripts/daily_gate.py --root .", 'scripts/daily_gate.py --now "$SIM_NOW" --root .') \
-                             .replace("scripts/build_status.py --root . --aborted", 'scripts/build_status.py --now "$SIM_NOW" --root . --aborted')
+                             .replace("scripts/build_status.py --root . --aborted", 'scripts/build_status.py --now "$SIM_ABORT_NOW" --root . --aborted')
             gout = rt / f"out_{lb.replace(':', '_')}.txt"
             gout.write_text("", encoding="utf-8")
             env = {"PATH": f"{self.bindir}:{os.environ['PATH']}", "HOME": str(self.tmp), "GITHUB_OUTPUT": str(gout), "RUNNER_TEMP": str(rt),
-                   "GITHUB_REF_NAME": "main", "SIM_NOW": now, "STUB_MODE": str(self.mode), "STUB_LOG": str(self.log),
+                   "GITHUB_REF_NAME": "main", "SIM_NOW": now, "SIM_ABORT_NOW": abort_now or now, "STUB_MODE": str(self.mode), "STUB_LOG": str(self.log),
                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "PYTHONDONTWRITEBYTECODE": "1"}
             for k, v in (s.get("env") or {}).items():
                 m = re.fullmatch(r"\$\{\{ inputs\.(\w+) \}\}", v)
@@ -722,7 +852,7 @@ def test_e2e_non_retryable_runs_once_per_shift_day(tmp_path):
     S = sim.status()
     assert S["status"] == "halted" and S["halt"]["runs"] == 1 and S["halt"]["error_class"] == "DailyCoreError"
     assert S["halt"]["gate"]["shift_day"] == "2026-12-08" and S["halt"]["gate"]["last_date"] == "2026-11-25"
-    assert "需人工處理，今日已暫停重試；連續 1 班" in S["note"]
+    assert G.valid_gate(S["halt"]["gate"]) and "需人工處理，今日已暫停重試；連續 1 班" in S["note"]
     head1 = sim.head()
     # 後 4 班：綠燈、每日班零次、零 commit、不通知、工作區乾淨
     for r in rs[1:]:
@@ -744,10 +874,13 @@ def test_e2e_release_by_merge_force_date_and_recovery(tmp_path):
     sim = Sim(tmp_path)
     assert sim.run(FIVE[0], "DailyCoreError")["conclusion"] == "failure"
     assert sim.run(FIVE[1], "DailyCoreError")["real"] == 0
-    # 範圍外的合併（docs、data）不解除
+    # 範圍外的合併不解除：docs；collect-events 類 commit（data/events、runs/collect 的留痕檔）
     sim.merge("docs/a.md", "changed\n", "docs")
-    sim.merge("data/factors.json", "{}\n", "data fix")
-    assert sim.run(FIVE[2], "DailyCoreError")["real"] == 0
+    sim.merge("data/events/2026-12-08.json", "[]\n", "collect: events")
+    sim.merge("runs/collect/2026-12-09-am.json", "{}\n", "collect: am")
+    sim.merge("runs/collect/2026-12-08-verify.json", "{}\n", "collect: verify")
+    r = sim.run(FIVE[2], "DailyCoreError")
+    assert r["real"] == 0 and "合併程式或資料修正、資料日前進、換班次日或手動 force 會解除" in Sim.log_of(r, "gate")
     # force：實跑；還是失敗 → 紅、runs 2、仍具略過資格
     r = sim.run(FIVE[2], "DailyCoreError", {"force": "true"})
     assert (r["conclusion"], r["real"], r["skip"]) == ("failure", 1, "0") and sim.status()["halt"]["runs"] == 2
@@ -763,7 +896,7 @@ def test_e2e_release_by_merge_force_date_and_recovery(tmp_path):
     sim.merge("src/iching/core.py", "X = 99\n", "fix")
     r = sim.run("2026-12-09T09:40:00+08:00", "ok")
     assert (r["conclusion"], r["real"], r["skip"], r["notify"]) == ("success", 1, "0", False)
-    assert "指紋已變" in Sim.log_of(r, "gate")
+    assert "程式指紋已變" in Sim.log_of(r, "gate")
     S = sim.status()
     assert S["status"] != "halted" and "halt" not in S
     assert r["ran"][:5] == ["checkout", "setup-python", "pip", "gate", "daily"] and "commit" in r["ran"] and "halt" not in r["ran"]
@@ -813,3 +946,65 @@ def test_e2e_success_path_untouched_and_gate_fail_open(tmp_path):
     r = sim.run(FIVE[2], "DailyCoreError")
     assert (r["real"], r["skip"], r["conclusion"]) == (1, "0", "failure") and "daily_gate.py 無法執行" in Sim.log_of(r, "gate")
     assert sim.status()["status"] == "halted"                               # build_status import 失敗時的行為見下
+
+
+@needs_git
+def test_e2e_data_fix_releases_skip(tmp_path):
+    """只改資料的修正（例：6467 換 data/pool.json）也解除當日略過；修好了就成功、沒修好就只多實跑那一次。"""
+    sim = Sim(tmp_path)
+    assert sim.run(FIVE[0], "DailyCoreError")["real"] == 1 and sim.run(FIVE[1], "DailyCoreError")["real"] == 0
+    sim.merge("data/pool.json", '{"fixed": 1}\n', "data fix: pool")
+    r = sim.run(FIVE[2], "DailyCoreError")                                   # 沒修好：實跑一次、紅、以新資料指紋重新取得資格
+    assert (r["conclusion"], r["real"]) == ("failure", 1) and "資料指紋已變" in Sim.log_of(r, "gate") and sim.status()["halt"]["runs"] == 2
+    assert sim.run(FIVE[3], "DailyCoreError")["real"] == 0
+    for f in ("data/factors.json", "data/state/extra.json", "data/entrants/7710.json.gz", "data/scores/2026-11-25.json",
+              "runs/collect/2026-11-25-daily.json.gz", "data/calendar_tpe.json"):
+        sim.merge(f, "changed\n", f"data fix: {f}")
+        assert sim.run(FIVE[3], "DailyCoreError")["real"] == 1, f             # 每一種資料輸入的修正都解除
+        assert sim.run(FIVE[3], "DailyCoreError")["real"] == 0, f
+    sim.merge("data/pool.json", '{"fixed": 2}\n', "data fix: pool again")
+    r = sim.run(FIVE[4], "ok")
+    assert (r["conclusion"], r["real"], r["notify"]) == ("success", 1, False) and "halt" not in sim.status()
+
+
+@needs_git
+@pytest.mark.parametrize("start,abort,inputs,label_", [
+    ("2026-12-09T11:50:00+08:00", "2026-12-09T12:05:00+08:00", None, "a：11:50 起跑、12:05 才寫 halted"),
+    ("2026-12-09T12:05:00+08:00", None, None, "b：08:45 班延遲到 12:05"),
+    ("2026-12-09T15:00:00+08:00", None, None, "c：下午手動不帶 date"),
+    ("2026-12-09T15:00:00+08:00", None, {"force": "true"}, "c′：下午手動 force"),
+    ("2026-12-09T21:50:00+08:00", "2026-12-09T22:05:00+08:00", None, "22:30 前的手動實跑"),
+    ("2026-12-09T10:00:00+08:00", None, None, "10:00 整起跑"),
+])
+def test_e2e_daytime_real_run_never_makes_tonight_skip(tmp_path, start, abort, inputs, label_):
+    """驗收重現的三條路徑（及其變形）：白天／午後的實跑失敗不給資格，當晚 22:30 首班一定實跑；之後仍是一晚一次。"""
+    sim = Sim(tmp_path)
+    assert sim.run(FIVE[0], "DailyCoreError")["real"] == 1                    # 12-08 晚首班失敗
+    assert [sim.run(t, "DailyCoreError")["real"] for t in FIVE[1:]] == [0, 0, 0, 0]
+    r = sim.run(start, "DailyCoreError", inputs, abort_now=abort)             # 白天那一次：班次日已換或 force → 實跑
+    assert (r["conclusion"], r["real"], r["notify"]) == ("failure", 1, True), label_
+    assert sim.status()["halt"]["gate"] is None, label_                       # 不給資格
+    rs = [sim.run(t, "DailyCoreError") for t in NEXT]                         # 12-09 晚起五班
+    assert [x["real"] for x in rs] == [1, 0, 0, 0, 0], label_
+    assert rs[0]["conclusion"] == "failure" and sim.status()["halt"]["gate"]["shift_day"] == "2026-12-09"
+    assert sim.status()["halt"]["runs"] == 3
+
+
+@needs_git
+def test_e2e_late_morning_run_keeps_last_nights_shift_day(tmp_path):
+    """09:55 起跑、10:20 才中止：資格照給，但班次日＝起跑當下（前一晚）——同一晚其餘班略過，當晚 22:30 照常實跑。"""
+    sim = Sim(tmp_path)
+    r = sim.run("2026-12-09T09:55:00+08:00", "DailyCoreError", abort_now="2026-12-09T10:20:00+08:00")
+    assert r["real"] == 1 and sim.status()["halt"]["gate"]["shift_day"] == "2026-12-08"
+    assert sim.run("2026-12-09T09:58:00+08:00", "DailyCoreError")["real"] == 0
+    assert sim.run("2026-12-09T22:30:00+08:00", "DailyCoreError")["real"] == 1
+
+
+@needs_git
+def test_e2e_gate_script_broken_gives_no_eligibility(tmp_path):
+    """閘門腳本起不來 → 沒有 shift_day／started_at output → 中止狀態照寫但不給資格 → 每班實跑（fail-open）。"""
+    sim = Sim(tmp_path)
+    sim.merge("scripts/daily_gate.py", "def broken(:\n", "break gate")
+    rs = [sim.run(t, "DailyCoreError") for t in FIVE[:3]]
+    assert [(r["real"], r["skip"], r["conclusion"]) for r in rs] == [(1, "0", "failure")] * 3
+    assert sim.status()["halt"]["gate"] is None and sim.status()["halt"]["runs"] == 3

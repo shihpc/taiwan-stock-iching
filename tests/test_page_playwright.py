@@ -2305,7 +2305,7 @@ def test_status_halted_widths_no_overflow(server, browser):
 
 
 # ---------- 重試閘門（docs/P4-PREVIEW.md §36）：halt.gate 合法時說明行多半句 ----------
-GATE = {"shift_day": "2026-10-16", "code_fp": "a" * 64, "last_date": "2026-10-15"}
+GATE = {"shift_day": "2026-10-16", "code_fp": "a" * 64, "data_fp": "d" * 64, "last_date": "2026-10-15"}
 PAUSED = "每日班未完成（需人工處理，今日已暫停重試；連續 3 班，自 10-16 22:31 起）；資料停在 2026-10-15。"
 PLAIN = "每日班未完成（連續 3 班，自 10-16 22:31 起）；資料停在 2026-10-15。"
 
@@ -2319,7 +2319,7 @@ def test_status_halted_paused_note(server, ctx):
     assert p.ev("document.getElementById('stPill').className") == "stat st-unk"          # 中性灰、不新增判級
     assert p.ev("document.getElementById('stNote').className") == "notice stnote"
     body = p.text("body")
-    assert "DailyCoreError" not in body and "a" * 64 not in body                         # 類別名與指紋不上畫面
+    assert "DailyCoreError" not in body and "a" * 64 not in body and "d" * 64 not in body   # 類別名與指紋不上畫面
     assert len(p.status_reqs) == 2 and not p.errs
     p.close()
 
@@ -2328,7 +2328,9 @@ def test_status_halted_paused_note(server, ctx):
     (None, PLAIN), ("absent", PLAIN), ([], PLAIN), ("x", PLAIN), (True, PLAIN), ({}, PLAIN),
     ({**GATE, "code_fp": "abc"}, PLAIN), ({**GATE, "code_fp": HALT_X}, PLAIN), ({**GATE, "shift_day": HALT_X}, PLAIN),
     ({**GATE, "shift_day": 20261016}, PLAIN), ({**GATE, "last_date": None}, PLAIN),
-    ({"shift_day": "2026-10-16", "code_fp": "a" * 64}, PLAIN),
+    ({"shift_day": "2026-10-16", "code_fp": "a" * 64, "data_fp": "d" * 64}, PLAIN),
+    ({"shift_day": "2026-10-16", "code_fp": "a" * 64, "last_date": "2026-10-15"}, PLAIN),      # 舊格式（沒有 data_fp）
+    ({**GATE, "data_fp": "abc"}, PLAIN), ({**GATE, "data_fp": HALT_X}, PLAIN), ({**GATE, "data_fp": None}, PLAIN),
     ({**GATE, "extra": HALT_X}, PAUSED),
 ])
 def test_status_halted_gate_field_checks(server, ctx, gate, want):

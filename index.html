@@ -2804,10 +2804,11 @@ function statusNoteText(S){
     const H = S.halt && typeof S.halt === "object" && !Array.isArray(S.halt) ? S.halt : null;
     const runs = H && Number.isInteger(H.runs) && H.runs >= 1 && H.runs <= 99999 ? H.runs : null;
     const since = H && typeof H.since === "string" && ST_GEN_RE.test(H.since) ? H.since : null;
-    // §36 重試閘門：halt.gate 是物件且三欄形狀合法＝這次中止屬「不可重試」、同一班次日其餘班次已暫停（只看狀態檔內容，前端不算指紋）
+    // §36 重試閘門：halt.gate 是物件且四欄形狀合法（缺 data_fp 的舊格式不算）＝這次中止屬「不可重試」、同一班次日其餘班次已暫停（只看狀態檔內容，前端不算指紋）
     const G = H && H.gate && typeof H.gate === "object" && !Array.isArray(H.gate) ? H.gate : null;
     const paused = !!G && typeof G.shift_day === "string" && ST_DATE_RE.test(G.shift_day) &&
       typeof G.code_fp === "string" && /^[0-9a-f]{64}$/.test(G.code_fp) &&
+      typeof G.data_fp === "string" && /^[0-9a-f]{64}$/.test(G.data_fp) &&
       typeof G.last_date === "string" && ST_DATE_RE.test(G.last_date);
     const bits = [];
     if (runs !== null) bits.push(`連續 ${runs} 班`);

@@ -45,9 +45,11 @@
 
 以下來源＝重試閘門（`docs/P4-PREVIEW.md` §36），登錄日 2026-12-16：
 - 實證未達：閘門要等下一次真的出現 `DailyCoreError` 才會在 Actions 上走到（首班紅＋帶 `halt.gate`、其餘班綠且無 commit）；屆時回查並補記 §36。
-- 只改 `data/`／`runs/` 的修正不解除當日略過（指紋不含資料；6467 那次就是換 `data/pool.json`），目前靠手動 dispatch 勾 `force`。是否把每日班會讀的輸入檔（`data/pool.json`／`factors.json`／`fundamentals.json`／`runs/collect/`）另算一個資料指紋納入條件，未決。
 - 沒有「連續第 N 個班次日同一錯誤」的升級通知；一天一封信是唯一提醒。名單外的不可重試錯誤（若有）仍每班告警，名單待實際案例再擴。
 - 說明行「今日已暫停重試」不比時鐘，換班次日後到下一班實跑前仍照舊顯示；入口站與 Worker `/status` 同樣看不到「已暫停重試」。
 - 略過的班 job 為 success，`backup.yml` 仍會被觸發（內容未變時依其既有邏輯跳過上傳；未在 Actions 上實看）。
 - `tests/test_daily_gate.py` 的端到端模擬以 stub 取代 `daily_run.py` 與各 build 腳本、不執行 `uses:` 步驟；表達式求值器是自寫的子集（`==`／`!=`／`&&`／`||`／`!`／四個狀態函式），與 GitHub 實際行為的差異只能靠線上實跑發現。
 - 手動帶 `date` 的補跑失敗後不給略過資格，當日下一個排程班會再實跑一次（設計取捨，§36.3）。
+- 重試閘門的排程時段（台北 22:30～隔日 10:00）寫死在 `daily_gate.py`；taiwan-flow-live-v2 Worker 調整 iching 班次時點時要一併改（跨 repo，無自動守門）。
+- `force` 或解除後的實跑成功但 Commit & push 失敗時，main 仍是 halted＋`gate`，同日其餘班略過（§36.9）；是否在 push 失敗時另寫狀態，未做。
+- 「排名池不一致」也取決於當班抓到的 `TaiwanStockInfo`（`update_pool` 在工作區改寫 `data/pool.json`）；上游同晚更正時成功會被延後到下一個班次日首班。是否把這個拋出點移出不可重試（需在 `src/` 細分例外類別），未決。

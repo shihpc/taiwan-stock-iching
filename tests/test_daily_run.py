@@ -1230,7 +1230,9 @@ def test_daily_workflow_halt_step():
     assert _gh_eq("failure", "failure")
     run = halt["run"]
     assert 'build_status.py --root . --aborted --summary "$RUNNER_TEMP/daily_summary.json" $gate_arg' in run
-    assert halt["env"] == {"RUN_DATE": "${{ inputs.date }}"} and 'if [ -n "$RUN_DATE" ]; then gate_arg="--no-gate"; fi' in run
+    assert halt["env"] == {"RUN_DATE": "${{ inputs.date }}", "GATE_SHIFT_DAY": "${{ steps.gate.outputs.shift_day }}",
+                           "GATE_STARTED": "${{ steps.gate.outputs.started_at }}"}
+    assert '--gate-shift-day "$GATE_SHIFT_DAY" --gate-started "$GATE_STARTED"' in run and 'if [ -n "$RUN_DATE" ]; then gate_arg="--no-gate"; fi' in run
     adds = [ln.strip() for ln in run.splitlines() if ln.strip().startswith("git add")]
     assert adds == ["git add -- data/web/status.json"]
     assert 'git commit -q -m "daily: halted' in run and run.count("-- data/web/status.json") >= 2

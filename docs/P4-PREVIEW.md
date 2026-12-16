@@ -2157,3 +2157,14 @@ etag 不同的成因（各 CDN 節點或各後端部署副本 mtime 不同）屬
   遠端動到同一個 `status.json` 或新增與本地未追蹤檔同路徑的檔案時 push 三次失敗（安全失敗）。細節與其餘缺口見 `docs/backlog.md` 2026-12-16 一段。
 - §35.2 補充：前端對 `halt.runs` 只接受 1–99,999 的整數，後端沒有上限。
 
+### 35.7 首次真實中止的實證（2026-12-16，階段⑤）
+
+合併當晚 22:30 班（run 49820369515）自然失敗（`ConnectionError`，與本批改動無關），中止路徑因此在 Actions 上實跑一次，未另行手動觸發：
+- 每日班步驟 failure 後，各 build 與 Commit & push 步驟皆 skipped，只有中止步驟執行（success）；各「失敗才轉紅燈」步驟 skipped；`Notify failure` 執行；job 結論 failure。
+- log：`[daily 中止] ConnectionError（例外內容不印；只印類別）`、`[status] halted date=2026-12-15 runs=1 …`、`中止狀態已 push`。
+- main 新增 commit `ec9bbac`「daily: halted 2026-12-16 22:39」，只動 `data/web/status.json`。
+- 線上頁面（375 寬）：「狀態 每日班未完成」＋「每日班未完成（連續 1 班，自 12-16 22:39 起）；資料停在 2026-12-15。」，無水平捲軸、無頁面錯誤。
+- Worker `/status` 的 iching 站：`data_date` 2026-12-15、`level` green、`note` 空、`updated_at` 22:39（中止時刻，§35.3 所述副作用）。
+- 自動解除：23:30 班（run 49833491798）成功，`status.json` 回到 `status: ok`、資料日 2026-12-16、無 `halt`。
+未實證的仍有：連續多班的 `runs` 遞增、push 失敗與取消／逾時路徑（只有本機模擬與推演）。
+

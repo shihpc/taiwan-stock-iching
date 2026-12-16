@@ -11,7 +11,6 @@
 以上抄自接手文件，現況未查證。
 
 以下來源＝7710 事故（`docs/P2-DAILY-PLAN.md` §7.8.11），登錄日 2026-12-08：
-- 告警重複：同一則「需人工處理」的 `DailyCoreError` 每班都失敗並各發一次通知（主對話觀察：一天重試 5 次、各寄一封信，連續 39 班）；同因失敗沒有去重，也沒有「連續第 N 班同一錯誤」的升級。
 - 上游 `TaiwanStockInfo` 同一代號同日多列：①轉上市當天 `emerging`＋`twse` 同日平手（6467 於 10-20、7710 於 10-27、7867 於 10-30 三次同型）使當班把整段歷史判成上市並 adopt 興櫃期成交值——守門只在之後不一致浮現時才處理，
   當班的污染沒有在源頭擋下（可在 `update_pool`／entrants adopt 前偵測同日跨市場平手）；②同日兩列 twse、產業別不同（母類＋細類）目前靠 `_pick` 第②層取細類，未查是否有落到第③層的新例。
 - 已發布資料：2026-10-27（7710）與 2026-10-30（7867）兩日，該檔以「整段上市」身分進 twse 母體，對當日 twse 廣度／產業特徵與其他個股分數的影響未量化、未重算；7710 `swing` 第四爻遲滯在 10-28～11-25 的列是 10-27 的殘留。
@@ -28,7 +27,7 @@
 
 以下來源＝每日班中止狀態（`docs/P4-PREVIEW.md` §35），登錄日 2026-12-16：
 - 入口站卡片與 Worker `/status` 不顯示中止：Worker `ichingStatusFields` 對 `status:"halted"` 回空 `note`（判級仍只看資料日），入口站卡片因此只看得到資料日落後；要顯示得改 taiwan-flow-live-v2 與入口站（跨 repo，另案）。
-- 中止狀態每班一個 commit（`daily: halted …`，只含 `data/web/status.json`）：長期停擺時 main 會累積同型 commit（39 班＝39 個）；可改為只在第 1 班與每 N 班寫入，未做。
+- 中止狀態每個實跑的中止班一個 commit（`daily: halted …`，只含 `data/web/status.json`）：§36 之後不可重試錯誤降為每個班次日 1 個，可重試錯誤仍每班 1 個；長期停擺時 main 仍會累積，未另做節流。
 - `[daily 中止]` 以外仍會印例外內容的地方未清查：`daily_run.write_summary` 寫不出摘要時印 `OSError` 內容（本機路徑）、`build_status.py` 寫不出時同、`daily_pipeline`／`daily_fetch` 內的 `::warning::`，以及其他 `scripts/*.py` 的中止訊息（例 `[replay 中止]`）。
 - 自訂例外凡是 `raise … from e` 的（`daily_core.py` 的「讀取失敗」、`bundle_io.py`、`run_common.py`、`daily_fetch.py` 的「月表解析失敗」），中止訊息現在只印類別與上游類別、不印是哪個檔；診斷要看 traceback 以外的線索。若要保留檔名，得把這幾處的訊息改成不夾帶 `{e}`（動到 `src/iching/`，本次不做）。
 
@@ -43,3 +42,12 @@
 - `tests/test_build_trial.py::test_trial_market_inputs_no_change_is_identity` 在本容器新舊版皆失敗（numpy 陣列真值的 `ValueError`），根因未查；CI 上是否通過未確認。
 - `[daily 中止]` 只印類別後，網路類失敗看不出是哪個來源（2026-12-16 22:30 班只有 `ConnectionError`；12-11 那次還看得出是櫃買逾時）。可改為印來源代號（不印網址與例外內容）。
 - 一週內兩次在 22:30 班遇到網路類失敗（12-11 櫃買讀取逾時、12-16 `ConnectionError`），都由下一班自行恢復；樣本只有兩次，先觀察，常發生再考慮在抓取層加重試。
+
+以下來源＝重試閘門（`docs/P4-PREVIEW.md` §36），登錄日 2026-12-16：
+- 實證未達：閘門要等下一次真的出現 `DailyCoreError` 才會在 Actions 上走到（首班紅＋帶 `halt.gate`、其餘班綠且無 commit）；屆時回查並補記 §36。
+- 只改 `data/`／`runs/` 的修正不解除當日略過（指紋不含資料；6467 那次就是換 `data/pool.json`），目前靠手動 dispatch 勾 `force`。是否把每日班會讀的輸入檔（`data/pool.json`／`factors.json`／`fundamentals.json`／`runs/collect/`）另算一個資料指紋納入條件，未決。
+- 沒有「連續第 N 個班次日同一錯誤」的升級通知；一天一封信是唯一提醒。名單外的不可重試錯誤（若有）仍每班告警，名單待實際案例再擴。
+- 說明行「今日已暫停重試」不比時鐘，換班次日後到下一班實跑前仍照舊顯示；入口站與 Worker `/status` 同樣看不到「已暫停重試」。
+- 略過的班 job 為 success，`backup.yml` 仍會被觸發（內容未變時依其既有邏輯跳過上傳；未在 Actions 上實看）。
+- `tests/test_daily_gate.py` 的端到端模擬以 stub 取代 `daily_run.py` 與各 build 腳本、不執行 `uses:` 步驟；表達式求值器是自寫的子集（`==`／`!=`／`&&`／`||`／`!`／四個狀態函式），與 GitHub 實際行為的差異只能靠線上實跑發現。
+- 手動帶 `date` 的補跑失敗後不給略過資格，當日下一個排程班會再實跑一次（設計取捨，§36.3）。

@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: false
+      force:
+        description: '略過重試閘門、一律實跑（docs/P4-PREVIEW.md §36：不可重試錯誤同一班次日只實跑一次；修好資料後想立刻重跑時勾選）'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # push 產出
@@ -51,8 +56,25 @@ jobs:
       - name: 安裝相依（numpy／requests；與 checks 同一份）
         run: pip install -r requirements-dev.txt
 
+      # 重試閘門（docs/P4-PREVIEW.md §36）：上一班若是「不可重試」的中止（目前只有 DailyCoreError），且班次日、程式指紋、資料日都沒變，
+      # 本班輸出 skip=1 → 每日班步驟與其後所有產出步驟、Commit & push 都不執行，job 結論 success（不寄信、不在告警 issue 留言）、不寫任何檔。
+      # ★ 本步絕不失敗：腳本 rc 一律 0；萬一腳本起不來（|| 分支）也只發 ::warning:: 並輸出 skip=0（fail-open＝照常實跑）。
+      # ★ 下游一律寫 `steps.gate.outputs.skip != '1'`：output 缺（null）時 null→0、'1'→1，0 != 1 成立＝照常實跑，
+      #   不會落入 §7.8.10 B 段 `null == '0'` 那種鬆散相等陷阱。只讀檔與 git 物件，不碰網路、不需 token。
+      - name: 重試閘門（不可重試的中止，同一班次日只實跑一次）
+        id: gate
+        env:
+          FORCE: ${{ inputs.force }}
+          RUN_DATE: ${{ inputs.date }}
+        run: |
+          python scripts/daily_gate.py --root . --force "$FORCE" --date "$RUN_DATE" --github-output "$GITHUB_OUTPUT" || {
+            echo "::warning::daily_gate.py 無法執行 → 照常實跑（fail-open）"
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          }
+
       - name: 每日班（抓當日原料、增量更新、計分落地）
         id: daily
+        if: ${{ steps.gate.outputs.skip != '1' }}
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           RUN_DATE: ${{ inputs.date }}
@@ -73,6 +95,7 @@ jobs:
       #   注意：若接著 build_web 失敗，它會把整個 data/web/（含本步驟剛產的 ind/）一併還原成 HEAD——兩者同退一版、仍一致。
       - name: build indicators（data/web/ind/）
         id: ind
+        if: ${{ steps.gate.outputs.skip != '1' }}
         run: |
           if python scripts/build_indicators.py --root .; then
             echo "ok=1" >> "$GITHUB_OUTPUT"
@@ -95,6 +118,7 @@ jobs:
       #   ／清掉（尚未追蹤的首次 run），杜絕半套產物被 commit。
       - name: build web（data/web/latest.json＋timeline.json）
         id: web
+        if: ${{ steps.gate.outputs.skip != '1' }}
         run: |
           if python scripts/build_web.py --root .; then
             echo "ok=1" >> "$GITHUB_OUTPUT"
@@ -113,6 +137,7 @@ jobs:
       #   commit 之後才轉紅燈。collect-events.yml 不動（它只准寫 data/events/、runs/collect/）。
       - name: build events web（data/web/ev/）
         id: ev
+        if: ${{ steps.gate.outputs.skip != '1' }}
         run: |
           if python scripts/build_events_web.py --root .; then
             echo "ok=1" >> "$GITHUB_OUTPUT"
@@ -129,6 +154,7 @@ jobs:
       # ★ 失敗處理同 ev：不擋 commit、不用 continue-on-error；只還原 data/web/k/（已追蹤→checkout、首次產出→clean），commit 之後才轉紅燈。
       - name: build kline（data/web/k/）
         id: kline
+        if: ${{ steps.gate.outputs.skip != '1' }}
         run: |
           if python scripts/build_kline.py --root .; then
             echo "ok=1" >> "$GITHUB_OUTPUT"
@@ -145,6 +171,7 @@ jobs:
       # ★ 失敗處理同 kline：不擋 commit、不用 continue-on-error；只還原 data/limits/ 與 data/web/lim.json，commit 之後才轉紅燈。
       - name: build limits（data/limits/、data/web/lim.json）
         id: limits
+        if: ${{ steps.gate.outputs.skip != '1' }}
         run: |
           if python scripts/build_limits.py --root .; then
             echo "ok=1" >> "$GITHUB_OUTPUT"
@@ -162,6 +189,7 @@ jobs:
       # ★ 失敗處理同 limits：不擋 commit、不用 continue-on-error；只還原 data/pick/ 與 data/web/pick.json，commit 之後才轉紅燈。
       - name: build pick（data/pick/、data/web/pick.json）
         id: pick
+        if: ${{ steps.gate.outputs.skip != '1' }}
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
@@ -182,7 +210,7 @@ jobs:
       # ★ 失敗處理同 limits：不擋 commit、不用 continue-on-error；只還原 data/web/trial.json 與 runs/trial/，commit 之後才轉紅燈。
       - name: build trial（data/web/trial.json、runs/trial/）
         id: trial
-        if: ${{ success() && inputs.date == '' }}
+        if: ${{ success() && inputs.date == '' && steps.gate.outputs.skip != '1' }}
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TRIAL_FORCE: ${{ inputs.trial_force }}
@@ -204,9 +232,10 @@ jobs:
       # 排在 web 之後：web 失敗把 data/web/ 還原成 HEAD 之後，本步才寫狀態（會標 web_stale）。
       # ★ 失敗處理同 web／ind：不擋 commit、不用 continue-on-error；只還原 data/web/status.json（已追蹤→checkout；首次→刪檔），
       #   commit 之後才轉紅燈。內容（去掉 generated_at）沒變時腳本不重寫檔 → git 無 diff。
-      #   daily_run 失敗（rc=2）時本步與其後步驟照既有預設（success()）跳過、不寫狀態；中止狀態由 Commit & push 之後的「每日班中止」步驟另寫（§35）。
+      #   daily_run 失敗（rc=2）時本步與其後步驟照既有預設（if 無狀態函式＝隱含 success()）跳過、不寫狀態；中止狀態由 Commit & push 之後的「每日班中止」步驟另寫（§35）。
       - name: build status（data/web/status.json）
         id: status
+        if: ${{ steps.gate.outputs.skip != '1' }}
         env:
           WEB_OK: ${{ steps.web.outputs.ok }}
           IND_OK: ${{ steps.ind.outputs.ok }}
@@ -229,6 +258,7 @@ jobs:
 
       - name: Commit & push（產出同一個 commit；遠端領先則 rebase 重試）
         id: commit
+        if: ${{ steps.gate.outputs.skip != '1' }}
         run: |
           git config user.name "iching-daily[bot]"
           git config user.email "iching-daily@users.noreply.github.com"
@@ -262,8 +292,13 @@ jobs:
       - name: 每日班中止 → 寫中止狀態（只 commit data/web/status.json）
         id: halt
         if: ${{ failure() && steps.daily.outcome == 'failure' }}
+        env:
+          RUN_DATE: ${{ inputs.date }}
         run: |
-          if ! python scripts/build_status.py --root . --aborted --summary "$RUNNER_TEMP/daily_summary.json"; then
+          # §36：手動帶 date 的補跑失敗不給「略過資格」（--no-gate），之後的排程班照常實跑
+          gate_arg=""
+          if [ -n "$RUN_DATE" ]; then gate_arg="--no-gate"; fi
+          if ! python scripts/build_status.py --root . --aborted --summary "$RUNNER_TEMP/daily_summary.json" $gate_arg; then
             echo "::warning::build_status.py --aborted 失敗 → 中止狀態未寫入（頁面仍顯示上次成功的狀態）"
             rm -f data/web/status.json.tmp
             git checkout -- data/web/status.json 2>/dev/null || true
@@ -296,8 +331,10 @@ jobs:
       # 但此時分數檔與原料包已經 commit + push 完成，不會被連坐弄丟。
       # 本步驟 if 沒有狀態函式＝隱含 success()（前面所有步驟皆成功才跑），故只在 Commit & push 成功後執行、
       # 取消時不執行，下面「已 commit 並 push」的措辭在此條件下成立（PR-75e 核對；no-op 時＝無變更、同樣未受影響）。
+      # §36：加 `steps.web.outcome == 'success'`——閘門略過的班 web 步驟被跳過、outputs.ok 為 null，而此時隱含的 success() 成立，
+      # 不加就會落入 `null == '0'` 而誤亮紅燈。未略過時 web 步驟只要跑到就一定以 rc 0 收尾（outcome success），故與原條件等價。
       - name: build web 失敗才轉紅燈
-        if: steps.web.outputs.ok == '0'
+        if: steps.web.outcome == 'success' && steps.web.outputs.ok == '0'
         run: |
           echo "::error::build_web.py 失敗，data/web/ 未更新（分數檔與原料包已 commit 並 push，未受影響）"
           exit 1

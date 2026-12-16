@@ -2715,6 +2715,7 @@ document.getElementById("main").addEventListener("input", e => {
 // status.json 讀不到／壞檔／schema≠1／date 與 latest.json 不同→查詢失敗（未知）（灰）。不用紅色、不新增判級。
 // halted（§35：每日班步驟失敗時由 daily.yml 寫入；date 仍是上次成功的資料日）→每日班未完成（灰，沿用 st-unk、不新增判級）；
 // 說明行由 halt 欄自組（逐欄型別檢查，欄位不合就只講資料停在哪一天）。
+// §36：halt.gate 合法時說明行多「需人工處理，今日已暫停重試」半句（不可重試的中止，同一班次日只實跑一次）。
 let STATUS = null, STATUS_ERR = false;
 const ST_SET = new Set(["ok", "waiting", "degraded", "halted"]);
 const ST_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -2803,10 +2804,16 @@ function statusNoteText(S){
     const H = S.halt && typeof S.halt === "object" && !Array.isArray(S.halt) ? S.halt : null;
     const runs = H && Number.isInteger(H.runs) && H.runs >= 1 && H.runs <= 99999 ? H.runs : null;
     const since = H && typeof H.since === "string" && ST_GEN_RE.test(H.since) ? H.since : null;
+    // §36 重試閘門：halt.gate 是物件且三欄形狀合法＝這次中止屬「不可重試」、同一班次日其餘班次已暫停（只看狀態檔內容，前端不算指紋）
+    const G = H && H.gate && typeof H.gate === "object" && !Array.isArray(H.gate) ? H.gate : null;
+    const paused = !!G && typeof G.shift_day === "string" && ST_DATE_RE.test(G.shift_day) &&
+      typeof G.code_fp === "string" && /^[0-9a-f]{64}$/.test(G.code_fp) &&
+      typeof G.last_date === "string" && ST_DATE_RE.test(G.last_date);
     const bits = [];
     if (runs !== null) bits.push(`連續 ${runs} 班`);
     if (since !== null) bits.push(`自 ${since.slice(5, 10)} ${since.slice(11, 16)} 起`);
-    return `每日班未完成${bits.length ? `（${bits.join("，")}）` : ""}；資料停在 ${S.date}。`;
+    const inner = [paused ? "需人工處理，今日已暫停重試" : "", bits.join("，")].filter(Boolean).join("；");
+    return `每日班未完成${inner ? `（${inner}）` : ""}；資料停在 ${S.date}。`;
   }
   const parts = [];
   if (S.status === "waiting" && S.waiting && typeof S.waiting === "object"){

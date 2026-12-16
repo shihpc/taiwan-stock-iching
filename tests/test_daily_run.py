@@ -1067,7 +1067,7 @@ def test_daily_workflow_status_step():
     restore = [ln.strip() for ln in st["run"].splitlines() if "git checkout" in ln or "rm -f" in ln or "git clean" in ln]
     assert restore and all("data/web/status.json" in ln for ln in restore), restore
     assert "git ls-files --error-unmatch data/web/status.json" in st["run"]
-    assert "if" not in st                                                  # 隱含 success()：daily_run rc=2 時跳過、不寫狀態
+    assert st["if"] == "${{ steps.gate.outputs.skip != '1' }}"                 # 無狀態函式＝隱含 success()：daily_run rc=2 時跳過、不寫狀態（§36 只多閘門條件）
     i_red = idx(lambda s: "steps.status.outputs.ok" in str(s.get("if") or ""))
     red = steps[i_red]
     assert i_red > i_commit and red["if"] == "${{ !cancelled() && steps.status.outcome == 'success' && steps.status.outputs.ok == '0' }}"
@@ -1113,6 +1113,8 @@ def _gh_if(expr: str, steps: dict, cancelled: bool = False) -> bool:
         st = steps.get(sid, {})
         got = st.get("outcome") if field == "outcome" else (st.get("outputs") or {}).get("ok")
         val = val and _gh_eq(got, lit)
+    if "cancelled()" not in e:                 # 無狀態函式＝隱含 success()：取消時不跑（§36 起 web 紅燈也帶 outcome 條件、會進到這裡）
+        val = val and not cancelled
     return val
 
 
@@ -1132,6 +1134,8 @@ def test_daily_workflow_red_light_ifs_require_success_outcome():
             assert f"steps.{sid}.outcome == 'success'" in cond, (s["name"], cond)
             checked.append(sid)
     assert sorted(checked) == ["ev", "ind", "kline", "limits", "pick", "status", "trial"]
+    web_red = next(s for s in steps if "steps.web.outputs.ok" in str(s.get("if") or ""))
+    assert web_red["if"] == "steps.web.outcome == 'success' && steps.web.outputs.ok == '0'"   # §36：閘門略過時 web 被跳過而 success() 成立，須同樣守 outcome
     old = "${{ !cancelled() && steps.ind.outputs.ok == '0' }}"
     assert _gh_if(old, {"ind": {"outcome": "skipped", "outputs": {}}})                     # 舊寫法：被跳過也亮紅燈（bug 重現）
     for s in steps:
@@ -1214,7 +1218,7 @@ def test_daily_workflow_halt_step():
     steps = yaml.safe_load(text)["jobs"]["daily"]["steps"]
     names = [s.get("name") or s.get("uses") for s in steps]
     daily = next(s for s in steps if "daily_run.py" in (s.get("run") or ""))
-    assert daily["id"] == "daily" and "if" not in daily
+    assert daily["id"] == "daily" and daily["if"] == "${{ steps.gate.outputs.skip != '1' }}"
     i_halt = next(i for i, s in enumerate(steps) if s.get("id") == "halt")
     halt = steps[i_halt]
     assert steps[i_halt - 1].get("id") == "commit"                          # 排在 Commit & push 正後面、各紅燈之前
@@ -1225,7 +1229,8 @@ def test_daily_workflow_halt_step():
         assert not _gh_eq(outcome, "failure"), outcome
     assert _gh_eq("failure", "failure")
     run = halt["run"]
-    assert 'build_status.py --root . --aborted --summary "$RUNNER_TEMP/daily_summary.json"' in run
+    assert 'build_status.py --root . --aborted --summary "$RUNNER_TEMP/daily_summary.json" $gate_arg' in run
+    assert halt["env"] == {"RUN_DATE": "${{ inputs.date }}"} and 'if [ -n "$RUN_DATE" ]; then gate_arg="--no-gate"; fi' in run
     adds = [ln.strip() for ln in run.splitlines() if ln.strip().startswith("git add")]
     assert adds == ["git add -- data/web/status.json"]
     assert 'git commit -q -m "daily: halted' in run and run.count("-- data/web/status.json") >= 2
@@ -1234,9 +1239,9 @@ def test_daily_workflow_halt_step():
     assert "exit 1" not in run and run.rstrip().endswith("exit 0") and "::error::" not in run
     assert "FINMIND_TOKEN" not in str(halt) and "secrets." not in str(halt)
     # 成功路徑：其餘步驟序與 if 不變（halt 是唯一新增步驟、唯一引用 steps.daily 的地方）
-    assert names.count(halt["name"]) == 1 and len(steps) == 23
-    assert [s.get("id") for s in steps if s.get("id")] == ["daily", "ind", "web", "ev", "kline", "limits", "pick", "trial", "status",
+    assert names.count(halt["name"]) == 1 and len(steps) == 24                # §36 多一個閘門步驟
+    assert [s.get("id") for s in steps if s.get("id")] == ["gate", "daily", "ind", "web", "ev", "kline", "limits", "pick", "trial", "status",
                                                             "commit", "halt"]
     assert sum("steps.daily." in str(s.get("if") or "") for s in steps) == 1
     commit = next(s for s in steps if s.get("id") == "commit")
-    assert "if" not in commit and "git add data runs/collect" in commit["run"]
+    assert commit["if"] == "${{ steps.gate.outputs.skip != '1' }}" and "git add data runs/collect" in commit["run"]

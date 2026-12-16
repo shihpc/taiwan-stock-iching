@@ -2304,6 +2304,75 @@ def test_status_halted_widths_no_overflow(server, browser):
             c.close()
 
 
+# ---------- 重試閘門（docs/P4-PREVIEW.md §36）：halt.gate 合法時說明行多半句 ----------
+GATE = {"shift_day": "2026-10-16", "code_fp": "a" * 64, "last_date": "2026-10-15"}
+PAUSED = "每日班未完成（需人工處理，今日已暫停重試；連續 3 班，自 10-16 22:31 起）；資料停在 2026-10-15。"
+PLAIN = "每日班未完成（連續 3 班，自 10-16 22:31 起）；資料停在 2026-10-15。"
+
+
+def test_status_halted_paused_note(server, ctx):
+    S = halted_doc("2026-10-15", halt={**HALT, "gate": GATE})
+    S["note"] = HALT_X                                                     # note 不上畫面
+    p = st_page(ctx, server, "2026-10-15", "2026-10-17T09:00:00+08:00", status=S)
+    st_check(p, "每日班未完成")
+    assert p.text("#stNote") == PAUSED
+    assert p.ev("document.getElementById('stPill').className") == "stat st-unk"          # 中性灰、不新增判級
+    assert p.ev("document.getElementById('stNote').className") == "notice stnote"
+    body = p.text("body")
+    assert "DailyCoreError" not in body and "a" * 64 not in body                         # 類別名與指紋不上畫面
+    assert len(p.status_reqs) == 2 and not p.errs
+    p.close()
+
+
+@pytest.mark.parametrize("gate,want", [
+    (None, PLAIN), ("absent", PLAIN), ([], PLAIN), ("x", PLAIN), (True, PLAIN), ({}, PLAIN),
+    ({**GATE, "code_fp": "abc"}, PLAIN), ({**GATE, "code_fp": HALT_X}, PLAIN), ({**GATE, "shift_day": HALT_X}, PLAIN),
+    ({**GATE, "shift_day": 20261016}, PLAIN), ({**GATE, "last_date": None}, PLAIN),
+    ({"shift_day": "2026-10-16", "code_fp": "a" * 64}, PLAIN),
+    ({**GATE, "extra": HALT_X}, PAUSED),
+])
+def test_status_halted_gate_field_checks(server, ctx, gate, want):
+    """halt.gate 逐欄型別檢查：三欄都合法才多半句；不合就退回原句。注入字串不成為元素。"""
+    h = dict(HALT)
+    if gate != "absent":
+        h["gate"] = gate
+    p = st_page(ctx, server, "2026-10-15", "2026-10-17T09:00:00+08:00", status=halted_doc("2026-10-15", halt=h))
+    st_check(p, "每日班未完成")
+    assert p.text("#stNote") == want
+    assert p.ev("document.querySelectorAll('#stNote img, #stPill img, #stGen img').length") == 0 and p.ev("window.__xss") is None
+    p.close()
+
+
+def test_status_halted_paused_without_runs_since(server, ctx):
+    p = st_page(ctx, server, "2026-10-15", "2026-10-17T09:00:00+08:00",
+                status=halted_doc("2026-10-15", halt={"runs": "x", "since": None, "gate": GATE}))
+    assert p.text("#stNote") == "每日班未完成（需人工處理，今日已暫停重試）；資料停在 2026-10-15。"
+    p.close()
+
+
+@pytest.mark.parametrize("width", [375, 390, 1280])
+@pytest.mark.parametrize("font", [16, 20.8, 25.6])
+def test_status_halted_paused_widths_and_font_scale(server, browser, width, font):
+    """375／390／1280 × 根字級 100／130／160%：不橫捲、說明行可見、不遮分頁列。"""
+    S = halted_doc("2026-10-15", halt={**HALT, "runs": 99999, "gate": GATE})
+    c = browser.new_context(viewport={"width": width, "height": 900})
+    try:
+        p = st_page(c, server, "2026-10-15", "2026-10-17T09:00:00+08:00", status=S)
+        p.ev(f"document.documentElement.style.fontSize='{font}px'")
+        p.pg.wait_for_timeout(150)
+        assert p.ev("document.documentElement.scrollWidth <= window.innerWidth"), (width, font)
+        assert p.ev("document.getElementById('stNote').checkVisibility()") is True
+        assert "今日已暫停重試；連續 99999 班" in p.text("#stNote")
+        assert p.ev("""(()=>{const n=document.getElementById('stNote').getBoundingClientRect();
+          return [...document.querySelectorAll('.tab')].every(t=>{const r=t.getBoundingClientRect();
+            return r.width>0 && (r.bottom<=n.top+0.5 || r.top>=n.bottom-0.5 || r.right<=n.left+0.5 || r.left>=n.right-0.5)})})()"""), (width, font)
+        assert p.ev("(()=>{const r=document.getElementById('stNote').getBoundingClientRect();return r.left>=0&&r.right<=window.innerWidth+0.5})()")
+        assert not p.errs, p.errs
+        p.close()
+    finally:
+        c.close()
+
+
 # ---------- P4-E1 公告事件（事件層 1，docs/P4-PREVIEW.md §17）----------
 EV_X = '<img src=x onerror="window.__xss=1">'
 EV_NONE = f"近 20 交易日（{EV_WIN[0]}～{EV_WIN[1]}）收錄範圍內無公告"

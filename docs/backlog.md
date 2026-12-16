@@ -31,4 +31,14 @@
 - 中止狀態每班一個 commit（`daily: halted …`，只含 `data/web/status.json`）：長期停擺時 main 會累積同型 commit（39 班＝39 個）；可改為只在第 1 班與每 N 班寫入，未做。
 - `[daily 中止]` 以外仍會印例外內容的地方未清查：`daily_run.write_summary` 寫不出摘要時印 `OSError` 內容（本機路徑）、`build_status.py` 寫不出時同、`daily_pipeline`／`daily_fetch` 內的 `::warning::`，以及其他 `scripts/*.py` 的中止訊息（例 `[replay 中止]`）。
 - 自訂例外凡是 `raise … from e` 的（`daily_core.py` 的「讀取失敗」、`bundle_io.py`、`run_common.py`、`daily_fetch.py` 的「月表解析失敗」），中止訊息現在只印類別與上游類別、不印是哪個檔；診斷要看 traceback 以外的線索。若要保留檔名，得把這幾處的訊息改成不夾帶 `{e}`（動到 `src/iching/`，本次不做）。
-- `backup.yml`／`restore-drill.yml` 是否會被 `daily: halted` commit 或失敗的 daily run 觸發、以及快照是否收 `status.json`，未查。
+
+以下來源＝§35 的獨立驗收（對 `098e102`）與合併後線上核對，登錄日 2026-12-16：
+- 每個中止班會讓 `backup.yml` 重傳一次當日快照（約 10.8 MB）：`build_snapshot.py` 收 `data/**`（含 `data/web/status.json`），`halt.runs` 每班加一使 `content_sha256` 改變；`backup.yml` 由 daily 完成觸發、紅燈也跑。資料檔不受影響，`snap-<T>` 最後留下的版本會帶 `status:"halted"`。是否讓快照排除 `status.json` 待定。
+- 入口站卡片 tooltip 的「更新於」直接顯示 Worker `/status` 的 `updated_at`；中止期間它會變成最近一班中止的時刻。入口站與 Worker 不顯示「每日班未完成」字樣（要改 taiwan-flow-live-v2 與 shihpc.github.io）。
+- 中止步驟尚未在 GitHub Actions 上實跑：`if` 求值、job timeout 行為只有推演與本機模擬。實證方式＝手動帶必然失敗的 `date` dispatch 一次，回查 halted commit 只含一檔、頁面顯示、Worker `/status`、下一班成功後自動解除（待使用者同意後執行）。
+- `build_status.py` 的 `ERR_CLASS_RE` 用 `$`，結尾換行會通過（應改 `fullmatch`）；後端 `halt.runs` 無上限而前端上限 99,999。
+- 中止步驟 push：遠端新增了與本地未追蹤檔同路徑的檔案、或遠端動到同一個 `status.json` 時，三次重試都失敗（安全失敗：warning、rc 0、頁面維持舊狀態）。
+- `abort_message` 對不帶上游例外的自訂例外仍印全文，其中十多處 raise 點夾 `{path}`（workflow 下為相對路徑）；多行訊息含 `::error::` 時會被 Actions 當成 annotation（既有行為）。
+- 前端守門測試 `tests/test_page_playwright.py` 在 CI 整個模組 skip（`requirements-dev.txt` 沒有 playwright、workflow 沒有安裝步驟；既有狀況）。
+- 未被測試守住的兩處：`build_status.py --aborted` 失敗時還原 `status.json`、前端 `runs` 上限。
+- `tests/test_build_trial.py::test_trial_market_inputs_no_change_is_identity` 在本容器新舊版皆失敗（numpy 陣列真值的 `ValueError`），根因未查；CI 上是否通過未確認。

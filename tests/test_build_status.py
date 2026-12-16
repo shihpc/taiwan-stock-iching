@@ -255,3 +255,131 @@ def test_codes_match_frontend():
     blk = re.search(r"const ST_CODE_TXT = \{(.*?)\};", html, re.S).group(1)
     keys = set(re.findall(r"(\w+):\"", blk))
     assert keys == set(BS.CODES) == set(BS.CODE_TXT)
+
+
+# ---------------------------------------------------------------------------
+# 每日班中止狀態（docs/P4-PREVIEW.md §35）：--aborted
+OUT = lambda r: r / "data" / "web" / "status.json"  # noqa: E731
+HKEYS = {"since", "runs", "error_class", "last_ok_generated_at", "prev_status"}
+
+
+def run_aborted(root: Path, now: str, summary="default") -> dict:
+    sp = root.parent / "abort.json"
+    if summary == "default":
+        summary = {"status": "aborted", "error_class": "DailyCoreError", "last_date": D, "upto": "2026-10-19"}
+    if summary is None:
+        sp.unlink(missing_ok=True)
+    else:
+        sp.write_text(summary if isinstance(summary, str) else json.dumps(summary), encoding="utf-8")
+    assert BS.main(["--root", str(root), "--aborted", "--summary", str(sp), "--now", now]) == 0
+    text = OUT(root).read_text(encoding="utf-8")
+    j = json.loads(text)
+    assert len(text.encode("utf-8")) < 4096 and text == BS.dumps(j)
+    assert j["schema"] == 1 and j["status"] == "halted" and GEN_RE.match(j["generated_at"]) and set(j["halt"]) == HKEYS
+    assert not (root / "data" / "web" / "status.json.tmp").exists()
+    return j
+
+
+def test_halted_first_then_increments_then_recovers(root):
+    ok = run(root, ok_summary())
+    h1 = run_aborted(root, "2026-10-19T22:31:05+08:00")
+    # 首次：以舊檔為底，資料日與上次成功的內容原樣保留
+    for k in ("date", "scores_date", "run", "waiting", "products", "checks", "degraded", "schema"):
+        assert h1[k] == ok[k], k
+    assert h1["halt"] == {"since": "2026-10-19T22:31:05+08:00", "runs": 1, "error_class": "DailyCoreError",
+                          "last_ok_generated_at": NOW, "prev_status": "ok"}
+    assert h1["generated_at"] == "2026-10-19T22:31:05+08:00"
+    assert h1["note"] == f"每日班未完成（連續 1 班，自 10-19 22:31 起）；資料停在 {D}。"
+    # 連續：runs 加一、since／last_ok 不動、generated_at 跟著每班更新；類別名跟本班摘要
+    h2 = run_aborted(root, "2026-10-19T23:31:40+08:00", {"status": "aborted", "error_class": "OSError"})
+    h3 = run_aborted(root, "2026-10-20T07:12:00Z", None)                   # 摘要不存在（daily_run 未捕捉的崩潰）→ 類別 null
+    assert (h2["halt"]["runs"], h3["halt"]["runs"]) == (2, 3)
+    assert h2["halt"]["error_class"] == "OSError" and h3["halt"]["error_class"] is None
+    for h in (h2, h3):
+        assert h["halt"]["since"] == h1["halt"]["since"] and h["halt"]["last_ok_generated_at"] == NOW and h["date"] == D
+        assert h["halt"]["prev_status"] == "ok"
+    assert h3["generated_at"] == "2026-10-20T15:12:00+08:00"
+    assert h3["note"] == f"每日班未完成（連續 3 班，自 10-19 22:31 起）；資料停在 {D}。"
+    # 恢復：成功的班照舊產出、不帶 halt
+    j = run(root, ok_summary(), now="2026-10-20T22:40:00+08:00")
+    assert "halt" not in j and j["status"] == "ok" and j["generated_at"] == "2026-10-20T22:40:00+08:00"
+    assert {k: v for k, v in j.items() if k != "generated_at"} == {k: v for k, v in ok.items() if k != "generated_at"}
+    # 恢復後再中止：從 1 重新起算
+    h = run_aborted(root, "2026-10-21T22:31:00+08:00")
+    assert h["halt"]["runs"] == 1 and h["halt"]["since"] == "2026-10-21T22:31:00+08:00"
+    assert h["halt"]["last_ok_generated_at"] == "2026-10-20T22:40:00+08:00"
+
+
+def test_halted_does_not_move_data_date(root):
+    """資料日一律取既有 status.json：中止班的半成品（工作區的 latest.json／scores 已前進或倒退）不得影響 date／scores_date。"""
+    run(root, ok_summary())
+    (root / "data" / "web" / "latest.json").write_text(json.dumps({"schema": 1, "date": "2026-10-19"}), encoding="utf-8")
+    (root / "data" / "scores" / "2026-10-19.json").write_text(json.dumps({"diag": {"index_missing": []}}), encoding="utf-8")
+    h = run_aborted(root, "2026-10-19T22:31:05+08:00", {"status": "aborted", "error_class": "X", "last_date": "2026-10-19"})
+    assert h["date"] == D and h["scores_date"] == D and D in h["note"] and "2026-10-19。" not in h["note"]
+    (root / "data" / "web" / "latest.json").write_text(json.dumps({"schema": 1, "date": "2026-10-01"}), encoding="utf-8")
+    assert run_aborted(root, "2026-10-19T23:31:05+08:00")["date"] == D
+
+
+def test_halted_from_waiting_and_degraded_keeps_context(root):
+    w = run(root, {"data_version": "fm-x", "last_date": D, "upto": "2026-10-19", "pending": ["2026-10-19"], "remaining": [],
+                   "status": "waiting", "waiting_date": "2026-10-19", "missing": ["vix"], "counts": COUNTS, "done": []})
+    assert w["status"] == "waiting"
+    h = run_aborted(root, "2026-10-19T23:31:05+08:00")
+    assert h["waiting"] == w["waiting"] and h["halt"]["prev_status"] == "waiting" and h["halt"]["last_ok_generated_at"] == NOW
+
+
+@pytest.mark.parametrize("old", [None, "{broken", "[]", json.dumps({"schema": True, "date": D, "status": "ok"}),
+                                 json.dumps({"schema": 2, "date": D}), json.dumps({"schema": 1, "date": "bad"})])
+def test_halted_when_old_status_missing_or_bad(root, old):
+    """既有檔不存在／壞檔／schema 不是整數 1／date 形狀不對 → 最小骨架：date 取 latest.json、其餘檢查欄 null；runs 從 1。"""
+    if old is not None:
+        OUT(root).write_text(old, encoding="utf-8")
+    h = run_aborted(root, "2026-10-19T22:31:05+08:00")
+    assert h["date"] == D and h["scores_date"] == D and h["run"] is None and h["checks"] is None and h["products"] is None
+    assert h["degraded"] == [] and h["waiting"] is None
+    assert h["halt"] == {"since": "2026-10-19T22:31:05+08:00", "runs": 1, "error_class": "DailyCoreError",
+                         "last_ok_generated_at": None, "prev_status": None}
+    assert run_aborted(root, "2026-10-19T23:31:05+08:00")["halt"]["runs"] == 2       # 骨架也能接著數
+    (root / "data" / "web" / "latest.json").unlink()                                 # 連 latest.json 都讀不到
+    OUT(root).unlink()
+    h = run_aborted(root, "2026-10-20T07:12:00+08:00")
+    assert h["date"] is None and h["note"] == "每日班未完成（連續 1 班，自 10-20 07:12 起）；資料停在 —。"
+
+
+@pytest.mark.parametrize("bad_halt", [None, [], {"runs": "3", "since": NOW}, {"runs": True, "since": NOW}, {"runs": 0, "since": NOW},
+                                      {"runs": 3, "since": "2026-10-19 22:31"}, {"runs": 3}])
+def test_halted_with_corrupt_halt_restarts_count(root, bad_halt):
+    j = run(root, ok_summary())
+    j.update({"status": "halted", "halt": bad_halt})
+    OUT(root).write_text(BS.dumps(j), encoding="utf-8")
+    h = run_aborted(root, "2026-10-19T22:31:05+08:00")
+    assert h["halt"]["runs"] == 1 and h["halt"]["since"] == "2026-10-19T22:31:05+08:00" and h["date"] == D
+    assert h["halt"]["last_ok_generated_at"] is None                                 # 上一份自稱 halted → 其 generated_at 不是成功時刻
+
+
+@pytest.mark.parametrize("summary", [
+    {"status": "aborted", "error_class": "https://api.example.invalid/x?token=SECRET"},
+    {"status": "aborted", "error_class": "OSError: [Errno 110] timed out"}, {"status": "aborted", "error_class": 7},
+    {"status": "ok", "error_class": "OSError"}, "{broken", {"status": "aborted", "error_class": "A" * 65}])
+def test_halted_error_class_only_accepts_identifier(root, summary):
+    """摘要裡不像類別名的東西（網址、帶訊息、非字串、過長）一律不進 status.json。"""
+    run(root, ok_summary())
+    h = run_aborted(root, "2026-10-19T22:31:05+08:00", summary)
+    text = OUT(root).read_text(encoding="utf-8")
+    assert h["halt"]["error_class"] is None and "SECRET" not in text and "example" not in text and "timed out" not in text
+
+
+def test_aborted_summary_without_flag_is_summary_missing(root):
+    """沒帶 --aborted 卻讀到中止摘要（不該發生）：不當成成功、也不寫 halted——照舊標 summary_missing。"""
+    j = run(root, {"status": "aborted", "error_class": "OSError"})
+    assert j["status"] == "degraded" and "summary_missing" in j["degraded"] and "halt" not in j
+
+
+def test_halted_worker_contract(root):
+    """外部消費者（taiwan-flow-live-v2 Worker `ichingStatusFields`）讀的四欄形狀在 halted 下不變：schema 整數 1、date YYYY-MM-DD、
+    generated_at 台北 +08:00 秒、status 為字串。"""
+    run(root, ok_summary())
+    h = run_aborted(root, "2026-10-19T14:31:05Z")
+    assert type(h["schema"]) is int and h["schema"] == 1 and BS.DATE_RE.match(h["date"]) and isinstance(h["status"], str)
+    assert h["generated_at"] == "2026-10-19T22:31:05+08:00" and isinstance(h["degraded"], list)

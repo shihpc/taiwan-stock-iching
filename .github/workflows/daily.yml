@@ -52,6 +52,7 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: 每日班（抓當日原料、增量更新、計分落地）
+        id: daily
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           RUN_DATE: ${{ inputs.date }}
@@ -203,7 +204,7 @@ jobs:
       # 排在 web 之後：web 失敗把 data/web/ 還原成 HEAD 之後，本步才寫狀態（會標 web_stale）。
       # ★ 失敗處理同 web／ind：不擋 commit、不用 continue-on-error；只還原 data/web/status.json（已追蹤→checkout；首次→刪檔），
       #   commit 之後才轉紅燈。內容（去掉 generated_at）沒變時腳本不重寫檔 → git 無 diff。
-      #   daily_run 失敗（rc=2）時本步與其後步驟照既有預設（success()）跳過、不寫狀態。
+      #   daily_run 失敗（rc=2）時本步與其後步驟照既有預設（success()）跳過、不寫狀態；中止狀態由 Commit & push 之後的「每日班中止」步驟另寫（§35）。
       - name: build status（data/web/status.json）
         id: status
         env:
@@ -248,6 +249,48 @@ jobs:
             echo "push 失敗，重試 $i"; sleep $((i * 10))
           done
           exit 1
+
+      # 每日班中止狀態（docs/P4-PREVIEW.md §35）：上面「每日班」步驟失敗（rc≠0）時，build status／commit 都被跳過，
+      # data/web/status.json 會停在上次成功的內容、頁面看不出中止。本步只在該步驟 outcome 為 failure 時跑：
+      # 以既有 status.json 為底寫 status=halted＋halt（連續班數、起點、例外類別名；資料日不動），**只 commit 這一個檔**。
+      # ★ if 用 outcome（字串對字串）而非 outputs：前置步驟（checkout／pip）失敗時 steps.daily.outcome 為 'skipped'、不觸發；
+      #   不比 outputs，避開 §7.8.10 B 段的 `null == '0'` 鬆散相等陷阱。failure() 必要（否則隱含 success() 永遠不跑），取消時不跑。
+      # ★ 本步任何失敗（腳本、commit、push）都只發 ::warning:: 並 exit 0：job 已因每日班失敗而紅，原本的失敗結論不被蓋掉；
+      #   最末的 Notify failure 照舊觸發；排在 Commit & push 之後、各紅燈步驟之前（紅燈步驟的 if 在此情境下皆不成立）。成功路徑完全不經過本步（被跳過），既有步驟與順序不變。
+      # ★ 每日班中止時工作區可能留有未 commit 的半成品（pool.json、waiting 檔…）：一律不收（`git commit -- <單檔>`），
+      #   pull --rebase 用 --autostash 帶過。與其他 workflow 的競爭同既有 commit 步驟（同一 job、同一 concurrency 群組 iching-commit）。
+      - name: 每日班中止 → 寫中止狀態（只 commit data/web/status.json）
+        id: halt
+        if: ${{ failure() && steps.daily.outcome == 'failure' }}
+        run: |
+          if ! python scripts/build_status.py --root . --aborted --summary "$RUNNER_TEMP/daily_summary.json"; then
+            echo "::warning::build_status.py --aborted 失敗 → 中止狀態未寫入（頁面仍顯示上次成功的狀態）"
+            rm -f data/web/status.json.tmp
+            git checkout -- data/web/status.json 2>/dev/null || true
+            exit 0
+          fi
+          git config user.name "iching-daily[bot]"
+          git config user.email "iching-daily@users.noreply.github.com"
+          git reset -q                                   # 保險：清空 index，確保下面只會收 status.json 一個檔
+          git add -- data/web/status.json
+          if git diff --cached --quiet; then
+            echo "中止狀態內容未變"; exit 0
+          fi
+          if [ "$(git diff --cached --name-only)" != "data/web/status.json" ]; then
+            echo "::warning::staged 檔不是只有 data/web/status.json → 不 commit 中止狀態"; exit 0
+          fi
+          if ! git commit -q -m "daily: halted $(TZ=Asia/Taipei date '+%F %H:%M')" -- data/web/status.json; then
+            echo "::warning::中止狀態 commit 失敗"; exit 0
+          fi
+          for i in 1 2 3; do
+            if git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "中止狀態已 push"; exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "push 失敗，重試 $i"; sleep $((i * 10))
+          done
+          echo "::warning::中止狀態 push 失敗（頁面仍顯示上次成功的狀態）；本次 run 的失敗結論不變"
+          exit 0
 
       # 排在 commit 之後才紅燈：讓 build_web 的失敗看得見（不被 continue-on-error 靜默吞掉），
       # 但此時分數檔與原料包已經 commit + push 完成，不會被連坐弄丟。

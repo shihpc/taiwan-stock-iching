@@ -1143,3 +1143,100 @@ def test_daily_workflow_red_light_ifs_require_success_outcome():
         assert _gh_if(cond, {sid: {"outcome": "success", "outputs": {"ok": "0"}}}), cond   # build 以 ok=0 正常收尾 → 觸發
         assert not _gh_if(cond, {sid: {"outcome": "success", "outputs": {"ok": "1"}}}), cond
         assert not _gh_if(cond, {sid: {"outcome": "success", "outputs": {"ok": "0"}}}, cancelled=True), cond
+
+
+# ---- 每日班中止（docs/P4-PREVIEW.md §35）：中止摘要、只印類別、daily.yml 的中止狀態步驟 ----
+_SECRET = "https://api.example.invalid/v4/data?token=SECRET123 Read timed out. (read timeout=30)"
+
+
+def test_abort_message_prints_class_only_for_foreign_errors():
+    """非本專案自訂例外（網路／系統／FinMind／官方端點）只印類別；自訂例外無上游才印訊息；`from e` 或含網址樣式者不印。"""
+    from iching import twse as TW
+    from iching.fm import FinMindError
+    for e in (OSError(_SECRET), ValueError(_SECRET), FinMindError(_SECRET), TW.TwseError(_SECRET), ConnectionError(_SECRET)):
+        m = DR.abort_message(e)
+        assert m.startswith(type(e).__name__ + "（") and "SECRET" not in m and "example" not in m and "timeout" not in m, m
+    own = DC.DailyCoreError("2026-11-26 的排名池不一致：['7710']")
+    assert DR.abort_message(own) == "DailyCoreError: 2026-11-26 的排名池不一致：['7710']"
+    try:
+        try:
+            raise OSError(_SECRET)
+        except OSError as e:
+            raise DC.DailyCoreError(f"pool 讀取失敗 x：{e}") from e
+    except DC.DailyCoreError as e:
+        m = DR.abort_message(e)
+    assert m == "DailyCoreError（上游 OSError；例外內容不印）"
+    try:
+        try:
+            raise OSError(_SECRET)
+        except OSError:
+            raise DP.DailyPipelineError("隱含串接")              # 無 from：__context__ 仍在 → 同樣不印
+    except DP.DailyPipelineError as e:
+        assert "隱含" not in DR.abort_message(e) and "OSError" in DR.abort_message(e)
+    assert "SECRET" not in DR.abort_message(DF.DailyFetchError(_SECRET))  # 自訂例外但訊息含網址樣式
+    assert len(DR.abort_message(DC.DailyCoreError("x" * 9000))) < 2100
+
+
+def test_abort_writes_summary_without_exception_text(world, tmp_path, capsys, monkeypatch):
+    """rc=2 時 --summary-out 寫中止摘要：status／error_class／last_date／upto，不含例外內容；stderr 只印類別。
+    不帶 --summary-out 時 rc 與 stderr 相同、不寫檔。"""
+    repo = tmp_path / "repo"
+    shutil.copytree(world["seed"], repo)
+    last = json.loads((repo / DC.STATE_FILE).read_text(encoding="utf-8"))["last_date"]
+
+    def boom(*a, **k):
+        raise OSError(_SECRET)
+    monkeypatch.setattr(DP, "run_pipeline", boom)
+    sp = tmp_path / "abort.json"
+    assert DR.main(["--root", str(repo), "--date", "2026-12-16", "--summary-out", str(sp)], fetcher=object()) == 2
+    err = capsys.readouterr().err
+    assert err.strip() == "[daily 中止] OSError（例外內容不印；只印類別）"
+    text = sp.read_text(encoding="utf-8")
+    assert json.loads(text) == {"status": "aborted", "error_class": "OSError", "last_date": last, "upto": "2026-12-16"}
+    assert "SECRET" not in text and "example" not in text and "://" not in text
+    assert DR.main(["--root", str(repo), "--date", "2026-12-16"], fetcher=object()) == 2
+    assert capsys.readouterr().err.strip() == "[daily 中止] OSError（例外內容不印；只印類別）"
+
+    def boom2(*a, **k):
+        raise DC.DailyCoreError("2026-11-26 的排名池不一致：['7710']")
+    monkeypatch.setattr(DP, "run_pipeline", boom2)
+    assert DR.main(["--root", str(tmp_path / "nowhere"), "--date", "2026-12-16", "--summary-out", str(sp)], fetcher=object()) == 2
+    assert "排名池不一致：['7710']" in capsys.readouterr().err         # 自訂例外仍印訊息（診斷需要）
+    j = json.loads(sp.read_text(encoding="utf-8"))
+    assert j == {"status": "aborted", "error_class": "DailyCoreError", "last_date": None, "upto": "2026-12-16"}   # 狀態讀不到 → null
+    assert "7710" not in sp.read_text(encoding="utf-8")                 # 摘要檔不含例外內容
+
+
+def test_daily_workflow_halt_step():
+    """中止狀態步驟：每日班步驟有 id；if 只在該步驟 outcome 為 failure 時成立（skipped／success／null 都不成立，且不比 outputs）；
+    只 commit data/web/status.json；任何失敗都 exit 0（不新增失敗點、不蓋掉原結論）；排在 Commit & push 正後面；成功路徑步驟序不變。"""
+    text = (ROOT / ".github/workflows/daily.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(text)["jobs"]["daily"]["steps"]
+    names = [s.get("name") or s.get("uses") for s in steps]
+    daily = next(s for s in steps if "daily_run.py" in (s.get("run") or ""))
+    assert daily["id"] == "daily" and "if" not in daily
+    i_halt = next(i for i, s in enumerate(steps) if s.get("id") == "halt")
+    halt = steps[i_halt]
+    assert steps[i_halt - 1].get("id") == "commit"                          # 排在 Commit & push 正後面、各紅燈之前
+    assert steps[-1]["uses"] == "./.github/actions/notify-failure" and steps[-1]["if"] == "failure() || cancelled()"
+    assert halt["if"] == "${{ failure() && steps.daily.outcome == 'failure' }}"
+    assert "outputs" not in halt["if"] and "continue-on-error" not in halt
+    for outcome in ("skipped", "success", "cancelled", None):                # null == 'failure'：0 vs NaN → 不成立
+        assert not _gh_eq(outcome, "failure"), outcome
+    assert _gh_eq("failure", "failure")
+    run = halt["run"]
+    assert 'build_status.py --root . --aborted --summary "$RUNNER_TEMP/daily_summary.json"' in run
+    adds = [ln.strip() for ln in run.splitlines() if ln.strip().startswith("git add")]
+    assert adds == ["git add -- data/web/status.json"]
+    assert 'git commit -q -m "daily: halted' in run and run.count("-- data/web/status.json") >= 2
+    assert '!= "data/web/status.json"' in run                              # staged 不是只有這一檔就不 commit
+    assert "pull --rebase --autostash" in run and "git push origin" in run and "for i in 1 2 3" in run
+    assert "exit 1" not in run and run.rstrip().endswith("exit 0") and "::error::" not in run
+    assert "FINMIND_TOKEN" not in str(halt) and "secrets." not in str(halt)
+    # 成功路徑：其餘步驟序與 if 不變（halt 是唯一新增步驟、唯一引用 steps.daily 的地方）
+    assert names.count(halt["name"]) == 1 and len(steps) == 23
+    assert [s.get("id") for s in steps if s.get("id")] == ["daily", "ind", "web", "ev", "kline", "limits", "pick", "trial", "status",
+                                                            "commit", "halt"]
+    assert sum("steps.daily." in str(s.get("if") or "") for s in steps) == 1
+    commit = next(s for s in steps if s.get("id") == "commit")
+    assert "if" not in commit and "git add data runs/collect" in commit["run"]

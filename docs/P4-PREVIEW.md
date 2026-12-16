@@ -2058,3 +2058,92 @@ etag 不同的成因（各 CDN 節點或各後端部署副本 mtime 不同）屬
 **74d 已完成（2026-11-21，使用者核准改入口站）**：shihpc.github.io PR #5（merge `119c0e5`）把入口站「股市易經」卡的說明由
 「64 卦六爻 · 觀大勢 · 診個股 · 懂卦理」補為「… · 總分排序 · 選多空 · 條件篩選」（與本站 `data-tab` 分頁名逐字相同）；只改字串，
 375／390／1280 實測無溢出、console 零錯誤，合併後線上 `https://shihpc.github.io/` 與 main 逐位元組相同。已知：375 寬時「總分／排序」被中文自動斷行拆開（非裁切），未處理。
+
+## 35. 每日班中止狀態：`status:"halted"`＋頂列「每日班未完成」（2026-12-16）
+
+**起因**：2026-11-26～12-10 每日班（`daily.yml`「每日班」步驟，`daily_run.py` rc=2）連續中止 39 班、資料停在 11-25（`docs/P2-DAILY-PLAN.md` §7.8.11）。
+該步驟失敗後 build status／Commit 都被跳過，`data/web/status.json` 停在上次成功的內容，頂列只看得出資料日落後、看不出「每日班中止」。
+使用者 2026-12-16 同意補上。屬狀態顯示（描述性），不涉計分、指紋、登錄書；風險級＝高（動到 workflow）。
+
+### 35.1 行為
+
+1. **`scripts/daily_run.py`**：rc=2 時除 stderr 一行，另把中止摘要寫到 `--summary-out`：
+   `{"status":"aborted","error_class":"<例外類別名>","last_date":"<狀態快照 last_date 或 null>","upto":"<本班 T>"}`。摘要**不含例外內容**。
+   stderr 的 `[daily 中止]` 改為（`abort_message`）：
+   - 非本專案自訂例外（`OSError`、`ValueError`、`FinMindError`、`TwseError`、requests 類）→ 只印類別。
+   - 本專案自訂例外（`DailyPipelineError`／`DailyCoreError`／`DailyFetchError`／`ReplayDriverError`／`ReplayStateError`／`BundleError`／
+     `FeatureStoreError`／`FundamentalsError`）且**沒有上游例外**（`__cause__`／`__context__` 皆無）→ 印訊息（診斷需要，例「排名池不一致 …」），截 2,000 字。
+   - 自訂例外但帶上游例外（`raise … from e`；讀碼確認這類訊息都夾帶 `{e}`：`daily_core.py` 的「讀取失敗」、`bundle_io.py` 四處、`run_common.py`、
+     `daily_fetch.py`「月表解析失敗」）或訊息含 `://`／`http`／`www.` → 只印類別（附上游類別名）。
+2. **`scripts/build_status.py --aborted`**（`build_halted`）：以既有 `status.json` 為底，`date`／`scores_date`／`run`／`waiting`／`products`／`checks`／
+   `degraded` **原樣保留**（上次成功的內容；資料日一律取既有檔，不讀工作區裡中止班留下的半成品），只改 `status`＝`halted`、`note`，並加 `halt`。
+   既有檔不存在／壞檔／`schema` 不是整數 1／`date` 形狀不對 → 最小骨架（`date` 取 `latest.json`、`scores_date` 取 `data/scores/`、`run`／`products`／`checks` 為 null）。
+   成功的班照舊走 `build()`，產物不帶 `halt` → **自動解除**。沒帶 `--aborted` 卻讀到中止摘要 → 照舊 `summary_missing`。
+3. **`daily.yml`**：「每日班」步驟加 `id: daily`；Commit & push 之後新增步驟「每日班中止 → 寫中止狀態」，
+   `if: ${{ failure() && steps.daily.outcome == 'failure' }}`。只 `git add -- data/web/status.json`、`git commit … -- data/web/status.json`
+   （staged 不是只有這一檔就不 commit），`pull --rebase --autostash`＋push 重試 3 次（同既有 commit 步驟的做法；`--autostash` 是因為中止班可能在工作區留下
+   未 commit 的 `pool.json` 等半成品）。**本步任何失敗都只發 `::warning::`、exit 0**；job 因每日班步驟失敗本來就是紅的，`Notify failure` 照舊觸發。
+   - `if` 比的是 `outcome`（字串對字串）：前置步驟（checkout／pip）失敗時為 `'skipped'`、不觸發；不引用 `outputs`，避開 §7.8.10 B 段 `null == '0'` 的鬆散相等。
+     `null == 'failure'` 依同一規則是 0 對 NaN、不成立。取消時 `failure()` 不成立、不跑。
+   - 成功路徑：本步被跳過；其餘步驟、順序與 `if` 一字未動（跳過的步驟不影響後面隱含的 `success()`）。
+   - 併發：與既有 commit 步驟同一 job、同一 concurrency 群組 `iching-commit`，沒有新的寫入者。
+4. **`index.html`**：`ST_SET` 加 `halted`；狀態詞「每日班未完成」用既有中性灰 `st-unk`（不新增紅黃綠判級、不新增 CSS 類別）；說明行 `#stNote` 由 `halt` 欄自組
+   「每日班未完成（連續 N 班，自 MM-DD HH:MM 起）；資料停在 〈date〉。」——`runs` 須為 1–99,999 的整數、`since` 須符合 `ST_GEN_RE`，不合的欄位就不顯示該段；
+   `note` 與 `error_class` **不上畫面**；輸出過 `esc()`。halted 時 `status.json` 的 `date`＝`latest.json` 的 `date`（都是上次成功日），不會落入「查詢失敗（未知）」；
+   兩者不同時照既有規則仍是未知。舊檔（無 `halt`）與未知 `status` 值行為不變。CSP、網路請求數不變。
+
+### 35.2 欄位契約（`schema` 維持 1，只增不改）
+
+| 鍵 | halted 時 |
+|---|---|
+| `status` | `"halted"`（新值；其餘值域不變） |
+| `halt.since` | 這一串連續中止的第一班寫入時刻（台北 `+08:00` ISO 秒） |
+| `halt.runs` | 連續中止班數（整數 ≥1）：上一份是 halted 且其 `halt.runs`／`since` 合法 → 加一；否則從 1 起算 |
+| `halt.error_class` | 最近一班的例外類別名；只收識別字樣式（`^[A-Za-z_][A-Za-z0-9_]{0,63}$`），摘要缺／壞／不合 → null（`daily_run` 未捕捉的崩潰即此） |
+| `halt.last_ok_generated_at` | 中止前那份狀態的 `generated_at`（上一份不是 ok／waiting／degraded 或既有檔壞 → null） |
+| `halt.prev_status` | 中止前的 `status`（ok／waiting／degraded，否則 null） |
+| `note` | 「每日班未完成（連續 N 班，自 MM-DD HH:MM 起）；資料停在 YYYY-MM-DD。」（`date` 為 null 時寫「—」） |
+| `date`、`scores_date`、`run`、`waiting`、`products`、`checks`、`degraded` | 上次成功的內容，原樣保留 |
+| `generated_at` | **最近一班中止的時刻**。語意仍是「狀態內容最後一次改變的時刻」——`runs` 加一算內容改變，所以每個中止班都重寫；上次成功的時刻另存 `halt.last_ok_generated_at` |
+
+`halt` 只在 `status=="halted"` 時存在。範例（以 2026-12-16 的 main `status.json` 為底、連跑三班 `--aborted` 的實際輸出，833 位元組）：
+
+```json
+{"checks":{"index_missing":[],"official_errors":[],"pick":{"d2":"ok","date":"2026-12-15","lim_date_ok":true,"mode":"grade","t0":"q84.40-cb3f2d905846"},"series_gaps":{"error":null,"fx":{"empty":false,"gaps":0},"us":{"empty":false,"gaps":0}},"short_sale":{"covered":1884,"stocks":1984}},"date":"2026-12-15","degraded":[],"generated_at":"2026-12-17T07:12:03+08:00","halt":{"error_class":"DailyCoreError","last_ok_generated_at":"2026-12-16T07:12:11+08:00","prev_status":"ok","runs":3,"since":"2026-12-16T22:31:05+08:00"},"note":"每日班未完成（連續 3 班，自 12-16 22:31 起）；資料停在 2026-12-15。","products":{"ind":true,"pick":true,"web":true},"run":{"last_date":"2026-12-15","n_remaining":0,"remaining":[],"result":"noop","upto":"2026-12-16"},"schema":1,"scores_date":"2026-12-15","status":"halted","waiting":null}
+```
+
+### 35.3 外部消費者相容性（讀碼結論；`檔案` 只證明程式這樣寫）
+
+- **taiwan-flow-live-v2 Worker `/status`**（`worker/src/index.js`，宣告 `export function ichingStatusFields(j)`）：只檢查 `schema === 1`、`date` 為 `YYYY-MM-DD`；
+  `generated_at` 符合 `+08:00` 秒格式才採用；`note` 只對 `status` 為 `waiting`／`degraded` 組字，**其他值（含 `halted`）回空字串、不拋錯、不回 null**，
+  所以不會走到 `latest.json` 回退。站別判級走 `gradeMarket(v.data_date, …)`，只看資料日（`gradeMarket` 本體未逐行重讀；halted 不改資料日，故判級與改動前相同）。
+  結果：`/status` 的 iching 站 `data_date`＝上次成功日、`updated_at`＝最近一班中止時刻、`note` 空。**Worker 與入口站看不到「每日班未完成」字樣**（限制，見 35.5）。
+  未對線上 Worker 實測（halted 檔尚未進 main）；上線後第一次中止時應以 `/status` 回查。
+- `scripts/check_online.py`：只做逐位元組比對，不解析內容。`scripts/build_snapshot.py`／`backup.yml`：快照取 main 當下內容；`backup.yml` 會在 daily 紅燈後照跑（既有行為），未另查其對 `daily: halted` commit 的反應（backlog）。
+- claude-harness `freshness_watchdog` 不含 iching 站（使用者裁定）。
+- **舊版頁面快取**：瀏覽器若仍拿著改版前的 `index.html`，`halted` 不在舊 `ST_SET` → 顯示「查詢失敗（未知）」，重新載入即正確。
+
+### 35.4 驗證（2026-12-16，本機離線）
+
+- `tests/test_build_status.py` 新增 24 例：首次／連續遞增／恢復後清除並可重新起算、資料日不受工作區半成品影響、由 waiting 中止保留 `waiting`、既有檔不存在或壞（6 種）、
+  `halt` 欄壞（7 種）重新起算、`error_class` 只收識別字（6 種，含網址與帶訊息字串）、無 `--aborted` 讀到中止摘要、Worker 四欄形狀。
+- `tests/test_daily_run.py` 新增 3 例：`abort_message` 各分支、rc=2 寫中止摘要且不含例外內容（帶／不帶 `--summary-out`）、`daily.yml` 中止步驟（`if` 字面、
+  outcome 真值表、只收一檔、無 `exit 1`、步驟 id 順序、成功路徑其餘步驟不引用 `steps.daily`）。
+- `tests/test_page_playwright.py` 新增 12 例：halted 狀態詞／樣式類別／說明行／無多餘請求、`date` 不符仍為未知、`halt` 欄 9 種壞形狀與注入字串、375／390／1280 不水平溢出。
+  （本機需 `playwright==1.63.0` 對應 `/opt/pw-browsers` 的 Chromium；沒裝時整個模組 skip。）
+- 中止步驟腳本以本機 bare repo 實跑：工作區有未 commit 的 `pool.json` 與未追蹤檔時，推上去的 commit 只含 `data/web/status.json`；遠端領先且動到同一個髒檔
+  （autostash 回貼衝突）時 push 仍成功；遠端不可達時三次重試後 `::warning::`、rc 0。**GitHub Actions 上尚未實跑**（要等真的中止，或手動帶一個必然失敗的 `date` dispatch）。
+- Playwright 實測（真實 `latest.json`＋halted fixture，台北時鐘 2026-12-17 09:00）：375／390／1280 三寬 `scrollWidth == innerWidth`；狀態詞「狀態 每日班未完成」
+  類別 `stat st-unk`、字色＝`--muted`；說明行可見；根字級放大到 20px 亦不溢出；console／pageerror 0；`status.json` 請求 1 次。
+
+### 35.5 已知限制
+
+- **單次暫時性失敗也會顯示**：任何一班 rc≠0（含上游逾時、手動 dispatch 帶錯 `date`）都會寫 halted，直到下一班成功才解除；「連續 1 班」即此。
+- **「班」＝失敗的 workflow run**，含 Worker 補叫、早晨補叫與試算班（它們都跑整條每日班）；一天可累積多班。
+- **push 失敗時狀態檔不更新**：頁面維持上次成功的狀態（只有 `::warning::`）；中止步驟自身失敗同。`daily_run` 之前的步驟（checkout／pip）失敗不寫 halted。
+- **被取消的 run（含 40 分鐘 timeout）不寫 halted**（`failure()` 不成立）。
+- **入口站卡片與 Worker `/status` 不顯示中止字樣**（只看得到資料日落後）；要顯示須改 taiwan-flow-live-v2／入口站，另案（backlog）。
+- **每個中止班一個 commit**（`daily: halted …`）；長期停擺會累積（backlog）。
+- 恢復是靠成功班的 `build status` 重寫；若恢復那班 `build_status.py` 自己失敗（還原成 HEAD），halted 會多留一班。
+- 帶上游例外的自訂例外不再印訊息（少了檔名線索），見 backlog。
+

@@ -17,6 +17,12 @@
 輸出序列化同 `build_web.dumps`（sort_keys、`(",",":")`、ensure_ascii=False、末尾換行），先寫 `.tmp` 再 `os.replace`。
 **只在「去掉 `generated_at` 後內容有變」才重寫**（D4）：內容沒變就不動檔（位元組與 mtime 皆不變），所以 `generated_at`
 ＝狀態內容最後一次改變的時刻（台北 +08:00）。回傳碼：0＝已寫或內容未變；2＝輸出寫不出去。
+
+**中止狀態（`--aborted`；docs/P4-PREVIEW.md §35）**：每日班步驟失敗時由 daily.yml 的中止步驟呼叫。以既有 `status.json` 為底
+（`date`／`scores_date`／`run`／`products`／`checks`／`degraded`／`waiting` 原樣保留＝上次成功的內容，**資料日不動**），只改
+`status`＝`halted`、`note`，並加 `halt:{since, runs, error_class, last_ok_generated_at, prev_status}`。`runs` 每班加一 → 內容有變 →
+每個中止班都重寫、`generated_at`＝最近一次中止班的時刻（上次成功的時刻另存 `halt.last_ok_generated_at`）。既有檔讀不到／壞檔 →
+以 `latest.json`／`data/scores/` 現況組最小骨架。成功的班照舊走 `build()`、不帶 `halt`（自動解除）。
 """
 from __future__ import annotations
 
@@ -226,6 +232,55 @@ def make_note(status: str, date: str | None, waiting: dict | None, degraded: lis
     return f"正常：資料日 {date}。"
 
 
+ERR_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+GEN_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
+OK_STATUSES = ("ok", "waiting", "degraded")
+
+
+def abort_error_class(summary_path: Path | None) -> str | None:
+    """中止摘要（daily_run.py 寫的 `{status:"aborted", error_class,…}`）的類別名；摘要缺／壞／不是 aborted／不像類別名 → None。
+    只收識別字樣式（字母數字底線、≤64 字），其餘一律丟掉——例外內容與網址不得經此進 status.json。"""
+    j = _read_json(summary_path) if summary_path is not None else None
+    ec = j.get("error_class") if isinstance(j, dict) and j.get("status") == "aborted" else None
+    return ec if isinstance(ec, str) and ERR_CLASS_RE.match(ec) else None
+
+
+def _gen(x: Any) -> str | None:
+    return x if isinstance(x, str) and GEN_RE.match(x) else None
+
+
+def halt_note(runs: int, since: str, date: str | None) -> str:
+    return f"每日班未完成（連續 {runs} 班，自 {since[5:10]} {since[11:16]} 起）；資料停在 {date or '—'}。"
+
+
+def build_halted(root: Path, summary_path: Path | None, now: dt.datetime, old: Any) -> dict:
+    """中止狀態：以既有 status.json 為底、資料日不動；見模組說明。"""
+    root = Path(root)
+    now_s = now.astimezone(TPE).isoformat(timespec="seconds")
+    valid = (isinstance(old, dict) and type(old.get("schema")) is int and old.get("schema") == SCHEMA
+             and (old.get("date") is None or (isinstance(old.get("date"), str) and DATE_RE.match(old["date"]))))
+    if valid:
+        base = {k: v for k, v in old.items() if k != "halt"}
+    else:                                    # 既有檔不存在／壞檔：最小骨架（只讀現有產物的日期，不推斷其他檢查）
+        scores_date, _ = scores_info(root)
+        base = {"schema": SCHEMA, "date": latest_date(root), "run": None, "waiting": None, "scores_date": scores_date,
+                "products": None, "checks": None, "degraded": []}
+    oh = old.get("halt") if valid and old.get("status") == "halted" and isinstance(old.get("halt"), dict) else None
+    runs0 = oh.get("runs") if oh else None
+    since0 = _gen(oh.get("since")) if oh else None
+    if oh and type(runs0) is int and runs0 >= 1 and since0:      # 連續中止：班數加一、起點不動
+        runs, since, last_ok, prev = runs0 + 1, since0, _gen(oh.get("last_ok_generated_at")), oh.get("prev_status")
+    else:                                                        # 這一串的第一班（上一份不是 halted，或其 halt 欄壞了）
+        runs, since = 1, now_s
+        last_ok = _gen(old.get("generated_at")) if valid and old.get("status") in OK_STATUSES else None
+        prev = old.get("status") if valid else None
+    base.update({"generated_at": now_s, "status": "halted",
+                 "halt": {"since": since, "runs": runs, "error_class": abort_error_class(summary_path),
+                          "last_ok_generated_at": last_ok, "prev_status": prev if prev in OK_STATUSES else None},
+                 "note": halt_note(runs, since, base.get("date"))})
+    return base
+
+
 def strip_gen(obj: Any) -> Any:
     return {k: v for k, v in obj.items() if k != "generated_at"} if isinstance(obj, dict) else obj
 
@@ -254,16 +309,23 @@ def main(argv=None) -> int:
     ap.add_argument("--summary", default=None, help="daily_run.py --summary-out 寫的摘要 JSON")
     ap.add_argument("--out", default=None, help="預設 <root>/data/web/status.json")
     ap.add_argument("--now", default=None, help="ISO 時刻（測試注入；無時區視為台北）")
+    ap.add_argument("--aborted", action="store_true",
+                    help="每日班中止：以既有 status.json 為底寫 status=halted＋halt（資料日不動；docs/P4-PREVIEW.md §35）")
     a = ap.parse_args(argv)
     root = Path(a.root)
     out = Path(a.out) if a.out else root / "data" / "web" / "status.json"
     old = _read_json(out)
-    obj = build(root, Path(a.summary) if a.summary else None, parse_now(a.now), old=old)
+    sp = Path(a.summary) if a.summary else None
+    obj = build_halted(root, sp, parse_now(a.now), old) if a.aborted else build(root, sp, parse_now(a.now), old=old)
     try:
         changed = write_if_changed(out, obj, old)
     except OSError as e:
         print(f"[status] 寫不出 {out}：{type(e).__name__}: {e}", file=sys.stderr)
         return 2
+    if a.aborted:
+        print(f"[status] halted date={obj.get('date')} runs={obj['halt']['runs']} since={obj['halt']['since']} "
+              f"error_class={obj['halt']['error_class']} {'已寫' if changed else '內容未變、不重寫'} {out}")
+        return 0
     print(f"[status] {obj['status']} date={obj['date']} degraded={obj['degraded']} "
           f"{'已寫' if changed else '內容未變、不重寫'} {out}")
     return 0

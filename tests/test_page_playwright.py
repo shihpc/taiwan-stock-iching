@@ -2226,6 +2226,84 @@ def test_status_widths_no_overflow(server, browser):
             c.close()
 
 
+# ---------- 每日班中止（docs/P4-PREVIEW.md §35）：status=halted ----------
+HALT = {"since": "2026-10-16T22:31:05+08:00", "runs": 3, "error_class": "DailyCoreError",
+        "last_ok_generated_at": "2026-10-15T23:40:00+08:00", "prev_status": "ok"}
+
+
+def halted_doc(date, halt=HALT, **kw):
+    d = status_doc(date, "halted", note="每日班未完成（連續 3 班，自 10-16 22:31 起）；資料停在 %s。" % date,
+                   generated_at="2026-10-17T07:12:00+08:00", **kw)
+    if halt != "absent":
+        d["halt"] = halt
+    return d
+
+
+def test_status_halted(server, ctx):
+    """halted：狀態詞「每日班未完成」中性灰（st-unk，不新增判級）；說明行＝連續班數＋起點＋資料停在哪一天；date 與 latest 相同不落入未知。"""
+    p = st_page(ctx, server, "2026-10-15", "2026-10-17T09:00:00+08:00", status=halted_doc("2026-10-15"))
+    st_check(p, "每日班未完成")
+    assert p.ev("document.getElementById('stPill').className") == "stat st-unk"
+    assert "不代表已顯示的資料有誤" in p.ev("document.getElementById('stPill').title")
+    assert p.text("#stNote") == "每日班未完成（連續 3 班，自 10-16 22:31 起）；資料停在 2026-10-15。"
+    assert p.ev("document.getElementById('stNote').className") == "notice stnote"
+    assert "DailyCoreError" not in p.text("body")                          # 例外類別名不上畫面
+    assert len(p.status_reqs) == 2                                         # status.json＋行事曆各一次，沒有多的請求
+    p.pg.click("#statsMore summary"); p.pg.wait_for_timeout(100)
+    assert p.text("#stGen") == "狀態產出 2026-10-17 07:12"
+    p.pg.click(".tab[data-tab=rank]"); p.pg.wait_for_timeout(200)          # 其他功能照常
+    assert "總分" in p.text("#main") and not p.errs
+    p.close()
+
+
+def test_status_halted_date_mismatch_is_unknown(server, ctx):
+    p = st_page(ctx, server, "2026-10-15", "2026-10-17T09:00:00+08:00", status=halted_doc("2026-10-14"))
+    st_check(p, "查詢失敗（未知）")
+    assert p.ev("document.getElementById('stNote').hidden") is True
+    p.close()
+
+
+HALT_X = '<img src=x onerror="window.__xss=1">'
+
+
+@pytest.mark.parametrize("halt,want", [
+    ("absent", "每日班未完成；資料停在 2026-10-15。"),
+    (None, "每日班未完成；資料停在 2026-10-15。"),
+    ([3], "每日班未完成；資料停在 2026-10-15。"),
+    ("x", "每日班未完成；資料停在 2026-10-15。"),
+    ({"runs": "3", "since": HALT_X}, "每日班未完成；資料停在 2026-10-15。"),
+    ({"runs": 3.5, "since": "2026-10-16 22:31"}, "每日班未完成；資料停在 2026-10-15。"),
+    ({"runs": 0, "since": "2026-10-16T22:31:05+08:00"}, "每日班未完成（自 10-16 22:31 起）；資料停在 2026-10-15。"),
+    ({"runs": 39, "since": HALT_X, "error_class": HALT_X}, "每日班未完成（連續 39 班）；資料停在 2026-10-15。"),
+    ({"runs": True, "since": None}, "每日班未完成；資料停在 2026-10-15。"),
+])
+def test_status_halted_bad_halt_fields(server, ctx, halt, want):
+    """halt 欄逐欄型別檢查：不合的欄位不顯示；note 字串不直接上畫面（halted 一律自組）；注入字串不成為元素。"""
+    S = halted_doc("2026-10-15", halt=halt)
+    S["note"] = HALT_X
+    p = st_page(ctx, server, "2026-10-15", "2026-10-17T09:00:00+08:00", status=S)
+    st_check(p, "每日班未完成")
+    assert p.text("#stNote") == want
+    assert p.ev("document.querySelectorAll('#stNote img, #stPill img, #stGen img').length") == 0 and p.ev("window.__xss") is None
+    p.close()
+
+
+def test_status_halted_widths_no_overflow(server, browser):
+    S = halted_doc("2026-10-15", halt={**HALT, "runs": 99999})
+    for width in (375, 390, 1280):
+        c = browser.new_context(viewport={"width": width, "height": 900})
+        try:
+            p = st_page(c, server, "2026-10-15", "2026-10-17T09:00:00+08:00", status=S)
+            assert p.ev("document.documentElement.scrollWidth <= window.innerWidth"), width
+            assert p.ev("document.getElementById('stNote').checkVisibility()") is True
+            assert p.ev("(()=>{const r=document.getElementById('stPill').getBoundingClientRect();return r.left>=0&&r.right<=window.innerWidth})()")
+            assert p.ev("[...document.querySelectorAll('#stats .stat')].every(e=>e.checkVisibility())")
+            assert not p.errs, p.errs
+            p.close()
+        finally:
+            c.close()
+
+
 # ---------- P4-E1 公告事件（事件層 1，docs/P4-PREVIEW.md §17）----------
 EV_X = '<img src=x onerror="window.__xss=1">'
 EV_NONE = f"近 20 交易日（{EV_WIN[0]}～{EV_WIN[1]}）收錄範圍內無公告"

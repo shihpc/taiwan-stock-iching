@@ -197,7 +197,7 @@ def test_daily_workflow_kline_step():
     i_ev, i_k, i_st, i_commit = (idx(lambda s, x=x: s.get("id") == x) for x in ("ev", "kline", "status", "commit"))
     assert i_ev < i_k < i_st < i_commit
     st = steps[i_k]
-    assert "if" not in st and "python scripts/build_kline.py --root ." in st["run"]
+    assert st["if"] == "${{ steps.gate.outputs.skip != '1' }}" and "python scripts/build_kline.py --root ." in st["run"]
     assert 'echo "ok=1" >> "$GITHUB_OUTPUT"' in st["run"] and 'echo "ok=0" >> "$GITHUB_OUTPUT"' in st["run"]
     restore = [ln.strip() for ln in st["run"].splitlines() if "git checkout" in ln or "git clean" in ln]
     assert len(restore) == 2 and all("data/web/k/" in ln for ln in restore), restore

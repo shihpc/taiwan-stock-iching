@@ -256,7 +256,7 @@ def test_daily_workflow_ev_step():
     i_web, i_ev, i_status, i_commit = (idx(lambda s, k=k: s.get("id") == k) for k in ("web", "ev", "status", "commit"))
     assert i_web < i_ev < i_status < i_commit
     e = steps[i_ev]
-    assert "build_events_web.py --root ." in e["run"] and "if" not in e
+    assert "build_events_web.py --root ." in e["run"] and e["if"] == "${{ steps.gate.outputs.skip != '1' }}"          # §36：只多「未被重試閘門略過」；無狀態函式＝仍隱含 success()
     assert 'echo "ok=1" >> "$GITHUB_OUTPUT"' in e["run"] and 'echo "ok=0" >> "$GITHUB_OUTPUT"' in e["run"]
     restore = [ln.strip() for ln in e["run"].splitlines() if "git checkout" in ln or "git clean" in ln or "rm " in ln]
     assert restore == ["git checkout -- data/web/ev/ 2>/dev/null || true", "git clean -fdq -- data/web/ev/ 2>/dev/null || true"]

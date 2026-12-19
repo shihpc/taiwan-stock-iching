@@ -539,7 +539,7 @@ def test_daily_workflow_pick_step():
     steps = yaml.safe_load((ROOT / ".github/workflows/daily.yml").read_text(encoding="utf-8"))["jobs"]["daily"]["steps"]
     idx = lambda pred: next(i for i, s in enumerate(steps) if pred(s))  # noqa: E731
     i_l, i_p, i_t, i_st, i_c = (idx(lambda s, x=x: s.get("id") == x) for x in ("limits", "pick", "trial", "status", "commit"))
-    assert i_l < i_p < i_t < i_st < i_c and "continue-on-error" not in steps[i_p] and "if" not in steps[i_p]
+    assert i_l < i_p < i_t < i_st < i_c and "continue-on-error" not in steps[i_p] and steps[i_p]["if"] == "${{ steps.gate.outputs.skip != '1' }}"
     assert steps[i_p]["env"]["FINMIND_TOKEN"] == "${{ secrets.FINMIND_TOKEN }}"
     run_ = steps[i_p]["run"]
     assert "python scripts/build_pick.py --root ." in run_ and 'echo "ok=0" >> "$GITHUB_OUTPUT"' in run_

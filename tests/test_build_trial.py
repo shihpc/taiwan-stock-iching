@@ -492,7 +492,7 @@ def test_daily_workflow_trial_step_position_and_guards():
     i_l, i_t, i_st, i_c = (idx(lambda s, x=x: s.get("id") == x) for x in ("limits", "trial", "status", "commit"))
     assert i_l < i_t < i_st < i_c and "continue-on-error" not in steps[i_t]
     t = steps[i_t]
-    assert t["if"] == "${{ success() && inputs.date == '' }}"              # 手動帶 date 補跑時略過
+    assert t["if"] == "${{ success() && inputs.date == '' && steps.gate.outputs.skip != '1' }}"              # 手動帶 date 補跑時略過
     assert t["env"]["FINMIND_TOKEN"] == "${{ secrets.FINMIND_TOKEN }}"
     assert "python scripts/build_trial.py --root . $args" in t["run"]                         # 時窗由腳本自守
     assert t["env"]["TRIAL_FORCE"] == "${{ inputs.trial_force }}"

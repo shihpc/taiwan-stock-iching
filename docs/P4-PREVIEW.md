@@ -2168,3 +2168,218 @@ etag 不同的成因（各 CDN 節點或各後端部署副本 mtime 不同）屬
 - 自動解除：23:30 班（run 49833491798）成功，`status.json` 回到 `status: ok`、資料日 2026-12-16、無 `halt`。
 未實證的仍有：連續多班的 `runs` 遞增、push 失敗與取消／逾時路徑（只有本機模擬與推演）。
 
+
+## 36. 重試閘門：不可重試的中止，同一班次日只實跑一次（2026-12-16）
+
+**起因**：2026-11-26～12-10 的 7710 事故（`docs/P2-DAILY-PLAN.md` §7.8.11）是「重跑也不會好」的 `DailyCoreError`，但 Worker 每個交易日 dispatch 5 班
+（台北 22:30、23:30、隔日 07:10、08:15、08:45），每班都實跑、失敗、寄信，共 39 班。使用者 2026-12-16 核准：不可重試的錯誤一個班次日只實跑一次
+（仍失敗＝紅燈＝一封信當提醒），同日其餘班次略過且為綠燈、不提交、不在告警 issue 留言；可重試錯誤與成功路徑行為不變。
+風險級＝高（動到 workflow）；不涉計分、指紋（`model_version`／`params_sha`）、登錄書、`spec/`、`src/iching/`（零改動）。
+
+### 36.1 設計
+
+- **`scripts/daily_gate.py`**（新增，純標準庫＋`git`）：名單、班次日、排程時段、程式指紋、資料指紋與判斷全在這一支；CLI 給 `daily.yml` 的閘門步驟用，回傳碼一律 0，
+  決定寫成 `skip=1`／`skip=0` 附加到 `$GITHUB_OUTPUT`，另附起跑當下的 `shift_day`／`started_at`（給中止步驟用）。
+- **`scripts/build_status.py --aborted`**：中止時在 `halt` 內多寫 `gate`（略過資格，§36.5）；`--no-gate` 不給資格。`daily_gate` 載不進來時只是不給資格、狀態檔照寫。
+- **`daily.yml`**：每日班步驟之前新增「重試閘門」步驟（`id: gate`）；每日班、8 個 build 步驟與 Commit & push 的 `if` 各多一個 `steps.gate.outputs.skip != '1'`；
+  新輸入 `force`（布林，預設 false）；中止步驟把閘門步驟輸出的班次日與起跑時刻傳給 `build_status.py`（`--gate-shift-day`／`--gate-started`），手動帶 `date` 時加 `--no-gate`；「build web 失敗才轉紅燈」的 `if` 補 `steps.web.outcome == 'success'`（§36.6）。
+- **`index.html`**：`halt.gate` 合法時說明行多半句「需人工處理，今日已暫停重試」（§36.7）。
+
+### 36.2 不可重試名單
+
+`daily_gate.NON_RETRYABLE = {"DailyCoreError"}`——從嚴，只有這一類；之後要加就加在這一處。比的是中止摘要裡的例外類別名（`type(e).__name__`）字串，
+完全相等才算（不推斷子類別；`src/` 目前沒有 `DailyCoreError` 的子類別）。其餘一切——網路、來源網站、逾時、`OSError`、`ValueError`、`FinMindError`、`TwseError`、
+其餘自訂例外（`DailyPipelineError`／`DailyFetchError`／`ReplayDriverError`／`ReplayStateError`／`BundleError`／`FeatureStoreError`／`FundamentalsError`）、
+沒見過的類別、`daily_run` 未捕捉的崩潰（`error_class` 為 null）——都當可重試，照舊每班實跑。
+`DailyCoreError` 共 18 個拋出點（`src/iching/daily_core.py`），都是「檔案或狀態彼此不一致／讀不出」這一型，多數只取決於 repo 內容。
+**但不是全部在同一個 commit 上重跑結果必然相同**：歷史上實際發生的那個拋出點（「排名池不一致」，6467／7710）比對的池，每班在抓取前先由當下抓到的
+`TaiwanStockInfo` 更新（`daily_pipeline.update_pool`，在工作區改寫 `data/pool.json`），所以結果也取決於上游當時的快照——上游若在同一晚更正，
+被略過的班本來有機會成功。這個風險的影響上限＝延後到下一個班次日的首班（或手動 `force`）。
+
+### 36.3 略過條件與解除
+
+略過要**全部**成立（`daily_gate.decide`）：
+
+1. `data/web/status.json` 的 `schema` 為整數 1、`status=="halted"`，且 `halt.error_class` 在名單內；
+2. `halt.gate` 是物件且四欄形狀合法（中止當時由 `build_status.py --aborted` 寫入；可重試錯誤、手動帶 `date` 的補跑、起跑時刻不在排程時段、
+   當時指紋或資料日取不到 → null ＝沒有資格；沒有 `data_fp` 的舊格式一律不合格＝實跑）；
+3. **今天已實跑失敗過一次**：`halt.gate.shift_day` ＝現在的班次日；
+4. **程式沒變**：`halt.gate.code_fp` ＝現在 HEAD 的程式指紋；
+5. **資料輸入沒變**：`halt.gate.data_fp` ＝現在 HEAD 的資料指紋；
+6. **資料日沒前進**：`halt.gate.last_date` ＝現在 HEAD 的 `data/state/cross.json` 的 `last_date`；
+7. 本班起跑時刻在排程時段內（台北 22:30～隔日 10:00，§36.4）；
+8. 不是 `force`，也沒帶 `date`。
+
+自動解除（下一班照常實跑）：合併了程式或資料指紋範圍內的修正；資料日前進；班次日換了（每天第一班一定實跑）；手動 `workflow_dispatch` 勾 `force`；
+上一班實跑的結果不是不可重試錯誤（成功 → `halt` 消失；換成可重試錯誤 → `gate` 為 null）。
+
+**手動帶 `date` 的補跑一律實跑**（不看閘門），且它失敗時不給略過資格（`--no-gate`）。理由：帶 `date` 是人為、單次的操作，沒有「每班重複告警」的問題；
+它的 `upto` 與排程班不同，結果不能代表排程班（例如補跑較早的日期可能成功）；Worker 的 dispatch 不帶 `date`，所以排程班不受影響。
+代價：補跑失敗後，當日下一個排程班會再實跑一次（至多多一封信）。
+
+**略過資格只發給排程時段內起跑的實跑班**（§36.4「排程時段」）：白天手動的實跑（含 `force`）或延遲到近午以後才起跑的班，失敗時 `gate` 為 null，
+且這些時段起跑的班本身也一律不略過。班次日一律取閘門步驟起跑當下的值、由 step output 傳給中止步驟，中止時不另取時鐘。
+
+**閘門自身出錯一律照常實跑（fail-open）**：狀態檔不存在／壞檔／`schema` 不對／`halt` 或 `gate` 欄位缺或型別錯／任一指紋算不出／HEAD 的狀態快照讀不到 →
+`skip=0` 並印一行 `::warning::[gate] …`；腳本內任何未預期例外同（只印類別）；腳本起不來時步驟的 `||` 分支印 warning 並寫 `skip=0`；
+連 output 都沒寫出來時，下游 `null != '1'` 成立，仍是實跑。閘門步驟不會讓 job 失敗。
+
+### 36.4 班次日、排程時段與兩個指紋
+
+- **班次日**＝台北時鐘**回推 12 小時**的日期（`daily_gate.shift_day`，`SHIFT_BACK_HOURS = 12`；分界在台北 12:00）。22:30／23:30 與隔日 07:10／08:15／08:45
+  五班同屬前一晚那一天；週五晚首班失敗 → 週六早三班略過 → 週一晚是新的班次日。`daily_run.py` 的目標日是 `config.taipei_today_str()`（台北當日、不回推），
+  五班會跨兩個日曆日，不能直接沿用，所以另訂；回推 12 小時與家族其他站「台北 `hour < 12` 視為前一日晚場」同一套。班次日只比字串是否相等，不判斷是否為交易日。
+- **程式指紋**（`daily_gate.code_fingerprint`）＝`git rev-parse HEAD:<路徑>` 取得各路徑的 git 物件 id，依固定順序串成 `路徑\0id\n` 後取 sha256（64 位十六進位）。
+  範圍 `FP_PATHS`：`src/`、`scripts/`、`spec/`（`src/iching/score/hexagram.py` 等執行期會讀）、`.github/workflows/daily.yml`、`requirements-dev.txt`。
+  **不含** `docs/`、`data/`、`runs/`、`index.html`、`tests/`、其他 workflow、`CLAUDE.md`。只用 HEAD commit 自己的 tree：決定性、與歷史深度無關
+  （淺層 clone 實測與完整 clone 相同）、與工作區是否有未 commit 的半成品無關。任何一條路徑取不到 → None（fail-open）。
+- **排程時段**（`daily_gate.start_eligible`）＝起跑時刻在台北 **22:30～隔日 10:00**（`hm >= 22:30` 或 `hm < 10:00`）。五班排在 22:30／23:30／07:10／08:15／08:45，
+  由 Worker 以 `workflow_dispatch` 觸發（不是 GitHub cron，沒有小時級的排隊延遲），不會早於整點起跑，所以起點取 22:30——更早的手動實跑不算「當晚那一次」；
+  終點取 10:00＝最後一班 08:45＋job 上限 40 分＋同一 concurrency 群組（`iching-commit`，collect-events 08:30／09:30 也在其中）排隊的餘裕。
+  10:00～22:30 之間起跑的班：不略過、失敗也不給資格。時段寧可取窄（多實跑），不取寬。
+- **資料指紋**（`daily_gate.data_fingerprint`）＝HEAD 上 `DATA_FP_PATHS` 各路徑的 git 物件 id（不存在記 `absent`）＋`runs/collect/` 內檔名符合 `<T>-daily.json.gz` 的
+  每日原料包（路徑、blob id，依路徑排序），串接後取 sha256。範圍依「誰會寫」實查定案（2026-12-10 以來 main 的 commit 逐檔統計＋各 workflow 的 `git add`）：
+
+  | 路徑 | 每日班讀取依據 | 誰會寫 | 納入 |
+  |---|---|---|---|
+  | `data/pool.json`、`data/factors.json`、`data/fundamentals.json`、`data/calendar_tpe.json`、`data/calendar_us.json` | `daily_core.POOL_FILE`／`FACTORS_FILE`／`FUND_FILE`／`CALENDAR_TPE_FILE`、`daily_pipeline.CALENDAR_US_FILE` | 每日班成功時（`daily:` commit）、人工修正 | 是 |
+  | `data/state/`、`data/entrants/`、`data/scores/` | `STATE_FILE`／`ENTRANTS_DIR`／`SCORES_DIR` | 同上 | 是 |
+  | `runs/collect/<T>-daily.json.gz` | `bundle_io.BUNDLE_DIR` | 同上 | 是（只取這個檔型） |
+  | `runs/collect/` 其他檔（`<T>-am.json`、`-am-2.json`、`-verify.json`、`-1830.json`） | 不讀 | `collect-events.yml`（`git add runs/collect`，每天多次） | 否 |
+  | `data/events/` | 不讀（`build_events_web.py` 才讀） | `collect-events.yml` | 否 |
+  | `data/web/` | 不讀 | 每日班的 build 步驟；**中止步驟每班改 `status.json`** | 否 |
+  | `data/limits/`、`data/pick/`、`runs/trial/` | 不讀（每日班步驟之後的 build 產物） | 每日班的 build 步驟（成功的班） | 否 |
+  | `data/backtest/`、`hexagram_text.json`、`rank_table.json`、`score_ranges.json`、`taiex_open_check.json` | `daily_run.py` 不讀 | 人工／離線腳本 | 否 |
+
+  每日班自己只在成功的班 commit 這些輸入（那時 `halt` 也消失了），所以中止期間它們只會被人工修正改到——改了就解除。
+- 資料日同樣讀 HEAD（`git show HEAD:data/state/cross.json`），不讀工作區——中止的班可能在工作區留下未 commit 的狀態檔。
+- 各樣式一律以 `\Z` 收尾（`$` 會放過結尾換行）；`build_status.py` 的 `ERR_CLASS_RE` 同。
+
+### 36.5 欄位契約（`schema` 維持 1，只增不改；新欄位只在 `halt` 內）
+
+| 鍵 | 內容 |
+|---|---|
+| `halt.gate` | 這次中止的略過資格。不可重試錯誤、起跑時刻在排程時段內、且兩個指紋與資料日都取得到 → 物件；否則 `null`。halted 時此鍵一定存在 |
+| `halt.gate.shift_day` | 寫入這份狀態的那一班（實跑失敗）**起跑當下**的班次日（閘門步驟的輸出），`YYYY-MM-DD` |
+| `halt.gate.code_fp` | 當時 HEAD 的程式指紋，64 位小寫十六進位 |
+| `halt.gate.data_fp` | 當時 HEAD 的資料指紋，64 位小寫十六進位（沒有這一欄的 gate 視為不合格） |
+| `halt.gate.last_date` | 當時 HEAD 的 `data/state/cross.json` 的 `last_date`，`YYYY-MM-DD` |
+| `halt.runs` | 語意不變，但**只計實跑的班**（略過的班不寫檔） |
+| `note` | `gate` 非 null 時為「每日班未完成（需人工處理，今日已暫停重試；連續 N 班，自 MM-DD HH:MM 起）；資料停在 YYYY-MM-DD。」；否則同 §35.2 |
+| `generated_at` | 仍是最近一次**實跑**中止的時刻（略過的班不改） |
+
+其餘鍵同 §35.2。不可重試的範例（以 2026-12-16 的 main `status.json` 為底，對本批 commit 的 HEAD 連跑三個班次日首班 `--aborted`（各帶 22:30 起跑的 `--gate-shift-day`／`--gate-started`）的實際輸出）：
+
+```json
+{"checks":{"index_missing":[],"official_errors":[],"pick":{"d2":"ok","date":"2026-12-16","lim_date_ok":true,"mode":"grade","t0":"q84.40-cb3f2d905846"},"series_gaps":{"error":null,"fx":{"empty":false,"gaps":0},"us":{"empty":false,"gaps":0}},"short_sale":{"covered":1884,"stocks":1984}},"date":"2026-12-16","degraded":[],"generated_at":"2026-12-19T22:31:09+08:00","halt":{"error_class":"DailyCoreError","gate":{"code_fp":"fca527a26c694fb69b547b205e20d5523d7fa33801bbf5adf804d85b96ad6933","data_fp":"f7fb97c4d4fb4b56ac05d602dacd8272d52ba3b0ca22b005c2b0821a01996177","last_date":"2026-12-16","shift_day":"2026-12-19"},"last_ok_generated_at":"2026-12-16T23:35:40+08:00","prev_status":"ok","runs":3,"since":"2026-12-17T22:31:07+08:00"},"note":"每日班未完成（需人工處理，今日已暫停重試；連續 3 班，自 12-17 22:31 起）；資料停在 2026-12-16。","products":{"ind":true,"pick":true,"web":true},"run":{"last_date":"2026-12-16","n_remaining":0,"remaining":[],"result":"ok","upto":"2026-12-16"},"schema":1,"scores_date":"2026-12-16","status":"halted","waiting":null}
+```
+
+**Worker `/status` 相容性**（讀碼，`taiwan-flow-live-v2/worker/src/index.js` 的 `export function ichingStatusFields`，未改動、未對線上實測）：只讀頂層
+`schema`／`date`／`generated_at`／`status`／`degraded`，不讀 `halt`；新欄位只在 `halt` 內，不受影響。副作用：不可重試的中止期間，`/status` 的 `updated_at`
+會停在當日首班中止的時刻（略過的班不重寫狀態檔）。
+
+### 36.6 步驟推演（`tests/test_daily_gate.py` 以表達式求值逐情境守門）
+
+閘門步驟：
+
+```yaml
+- name: 重試閘門（不可重試的中止，同一班次日只實跑一次）
+  id: gate
+  env:
+    FORCE: ${{ inputs.force }}
+    RUN_DATE: ${{ inputs.date }}
+  run: |
+    python scripts/daily_gate.py --root . --force "$FORCE" --date "$RUN_DATE" --github-output "$GITHUB_OUTPUT" || {
+      echo "::warning::daily_gate.py 無法執行 → 照常實跑（fail-open）"
+      echo "skip=0" >> "$GITHUB_OUTPUT"
+    }
+```
+
+受影響的 `if`（其餘步驟的 `if` 一字未動）：
+
+| 步驟 | 改動前 | 改動後 |
+|---|---|---|
+| 每日班；build ind／web／ev／kline／limits／pick／status；Commit & push | （無，隱含 `success()`） | `${{ steps.gate.outputs.skip != '1' }}`（無狀態函式，仍隱含 `success()`） |
+| build trial | `${{ success() && inputs.date == '' }}` | `${{ success() && inputs.date == '' && steps.gate.outputs.skip != '1' }}` |
+| build web 失敗才轉紅燈 | `steps.web.outputs.ok == '0'` | `steps.web.outcome == 'success' && steps.web.outputs.ok == '0'` |
+| 每日班中止（`halt`） | `${{ failure() && steps.daily.outcome == 'failure' }}` | 不變（另加 `env: RUN_DATE`／`GATE_SHIFT_DAY`／`GATE_STARTED`，命令多 `--no-gate` 與 `--gate-shift-day`／`--gate-started`） |
+
+- 一律寫 `!= '1'` 而不是 `== '0'`：output 缺（null）時 `null != '1'` 是 0 對 1、成立＝實跑；`null == '0'` 才是 §7.8.10 B 段那個會被騙過的寫法。
+- **web 紅燈為什麼要改**：它原本靠隱含的 `success()` 擋掉「web 步驟被跳過」的情形（改動前 web 被跳過必然是因為前面有步驟失敗）。有了閘門之後，略過的班
+  web 步驟被跳過、`outputs.ok` 為 null，而 job 沒有失敗、`success()` 成立，`null == '0'` 就會誤亮紅燈。補上 outcome 條件後，未略過時 web 步驟只要跑到就一定以 rc 0 收尾
+  （outcome 為 success），與原條件等價（`test_non_skip_paths_equal_pre_gate_workflow` 對 19 個非略過情境逐步比對新舊兩版，並確認不補這一條時略過的班會變紅）。
+
+| 情境 | 閘門 | 每日班 | build ×8 | Commit & push | 中止步驟 | 紅燈 ×8 | Notify | job 結論 |
+|---|---|---|---|---|---|---|---|---|
+| A 正常成功（含 no-op／waiting） | 執行，`skip=0` | 執行 | 執行（帶 `date` 時 trial 跳過，同改動前） | 執行 | 跳過 | 跳過 | 跳過 | success |
+| A′ 閘門沒寫出 output（null） | 執行 | 與 A 完全相同 | 同 A | 同 A | 跳過 | 跳過 | 跳過 | success |
+| B 每日班失敗：可重試，或不可重試的當日首班 | 執行，`skip=0` | 失敗 | 跳過 | 跳過 | 執行（寫 halted；不可重試且排程時段內起跑才帶 `gate`） | 跳過 | 執行 | failure |
+| C 略過 | 執行，`skip=1` | 跳過 | 跳過 | 跳過 | 跳過 | 跳過 | 跳過 | **success** |
+| D 前置步驟失敗（checkout／pip） | 跳過 | 跳過 | 跳過 | 跳過 | 跳過（`steps.daily.outcome` 為 skipped） | 跳過 | 執行 | failure |
+| E 取消或逾時（每日班執行中） | 執行 | cancelled | 跳過 | 跳過 | 跳過（`failure()` 不成立） | 跳過（`!cancelled()`） | 執行 | cancelled |
+| F 某個 build 以 `ok=0` 收尾 | 執行，`skip=0` | 執行 | 執行 | 執行 | 跳過 | 對應那一支執行並 exit 1 | 執行 | failure |
+| G Commit & push 失敗 | 執行，`skip=0` | 執行 | 執行 | 失敗 | 跳過（每日班 outcome 為 success） | 跳過 | 執行 | failure |
+
+B 列的可重試與不可重試在步驟層完全相同，差別只在 `build_status.py --aborted` 寫不寫 `halt.gate`。A／B／D／E／F／G 各列除多一個閘門步驟外與改動前逐步相同。
+
+### 36.7 頁面
+
+`statusNoteText` 在 `halt.gate` 是物件、且 `shift_day`／`last_date` 符合日期樣式、`code_fp`／`data_fp` 都是 64 位小寫十六進位時，說明行為
+「每日班未完成（需人工處理，今日已暫停重試；連續 N 班，自 MM-DD HH:MM 起）；資料停在 〈date〉。」；任何一欄不合就退回 §35 的原句。
+判斷只用狀態檔內容（前端不算指紋、不比時鐘）；`error_class`、指紋與 `note` 不上畫面；輸出過 `esc()`；狀態詞與樣式類別不變（`st-unk` 中性灰，不新增判級）。CSP、網路請求數不變。
+
+### 36.8 驗證（2026-12-16～17，本機離線；GitHub Actions 上尚未實跑）
+
+- **純函式**（`tests/test_daily_gate.py`，110 例）：班次日 16 個時點；排程時段 19 個時點（22:29:59／22:30／09:59:59／10:00／11:50／12:05／15:00 與壞形狀）；
+  全部成立→略過；名單外／非 halted／`gate` 為 null／程式指紋變／資料指紋變／資料日前進／換班次日／時段外起跑／`force`／帶 `date` 各自→實跑；
+  壞檔與壞欄位 28 種（含舊格式 gate、結尾換行 4 種）＋任一指紋或資料日取不到→fail-open；`main()` 的總括 `except`（閘門自身拋例外→warning 只印類別、`skip=0`、rc 0）。
+- **指紋**（暫存 git repo 實跑）：兩個指紋都不受 `docs/`、`index.html`、`data/web/`（含 `status.json`）、`data/events/`、`runs/collect/` 的留痕檔、`data/limits/`、`data/pick/`、`runs/trial/` 影響；
+  程式指紋範圍內 5 條路徑、資料指紋範圍內 10 種改法各自 commit 都改到對應的指紋且不動另一個；未 commit 的工作區變更不影響；`--depth 1` 淺層 clone 與完整 clone 相同；
+  選用路徑不存在仍算得出；非 git 目錄 → None。
+- **離線端到端**（`Sim`）：暫存工作區＋本機 bare repo 當 origin；每一班＝全新 clone → 依序對 `daily.yml` 每個步驟以表達式求值決定是否執行 → `run` 區塊**原文**交給
+  `bash -e -o pipefail`（閘門、中止、build status、Commit & push、各紅燈步驟都是真的跑，含 push 到 bare repo；閘門的 output 經 `steps.gate.outputs.*` 傳進中止步驟的 env）。
+  **以替身取代的部分**：`daily_run.py`（stub：依指示成功或寫出該類別的中止摘要後 rc 2）、7 支 build 腳本（空腳本）、`uses:` 步驟與 pip 安裝（不執行，只記錄會不會跑）；
+  為注入時鐘，`daily_gate.py` 與 `build_status.py --aborted` 兩處命令各補 `--now`（起跑與中止時刻可分開給）。結果：
+  - 7710 型（`DailyCoreError`）連續 5 班：第 1 班實跑、紅燈、Notify、main 多 1 個只含 `status.json` 的 commit（`runs=1`、帶 `gate`）；後 4 班綠燈、每日班 0 次、0 commit、不 Notify、
+    工作區無變更、main HEAD 與狀態檔不變。隔日 5 班：第 1 班再紅、`runs=2`、`since` 不變、`gate.shift_day` 換日；其餘 4 班略過。10 班合計實跑 2、通知 2、commit 2。
+  - **當晚首班不被白天的實跑吃掉**（驗收重現的三條路徑）：前一晚首班失敗、其餘 4 班略過之後——(a) 11:50 起跑、12:05 才寫 halted；(b) 延遲到 12:05 才起跑；(c) 15:00 手動不帶 `date`
+    （另試 `force`、21:50 起跑、10:00 整起跑）——這一班都實跑、紅燈、`gate` 為 null；當晚 22:30 首班實跑（`gate.shift_day`＝當天）、其餘 4 班略過。
+    09:55 起跑、10:20 才中止：資格照給但班次日是前一晚，當晚 22:30 照常實跑。
+  - **資料修正解除**：合併只改 `data/pool.json` 的 commit → 下一班實跑（仍失敗則只多那一次，之後同日再略過）；`factors.json`、`data/state/`、`data/entrants/`、`data/scores/`、
+    每日原料包、`calendar_tpe.json` 逐一同；修好後成功、`halt` 消失。中止 commit 本身、`docs/`、collect-events 類 commit（`data/events/`、`runs/collect/<T>-am.json`／`-verify.json`）不解除。
+  - 合併 `src/` 的修正 → 下一班實跑，成功後 `halt` 消失；合併 `scripts/` 的修正但仍失敗 → 只多實跑那一次；`force` → 實跑；帶 `date` → 實跑、失敗後 `gate` 為 null、下一個排程班實跑。
+  - `ConnectionError` 連續 3 班：每班都實跑、紅燈、Notify、各 1 個 commit，`gate` 為 null。不可重試之後換成可重試錯誤 → 之後每班實跑。名單外類別 5 種各實跑。
+  - 成功路徑：步驟序＝閘門＋原有各步驟；狀態檔壞掉 → warning、照常實跑、綠燈；`daily_gate.py` 語法錯 → `||` 分支 warning、沒有班次日 output → 中止狀態照寫但 `gate` 為 null、每班實跑。
+- **workflow 結構測試**：`tests/test_daily_run.py`／`test_build_events_web.py`／`test_build_kline.py`／`test_pick.py`／`test_build_trial.py` 原本釘「該步驟沒有 `if`」之處，
+  改為釘 `if` 字面等於閘門條件（守門意圖＝不得帶狀態函式、前置失敗時仍跳過，未弱化）；步驟數 23 → 24、id 序列多 `gate`；中止步驟的 env 與兩個新參數字面釘住。
+- **前端**（Playwright）：`tests/test_page_playwright.py` 新增 28 例（半句、`gate` 17 種形狀含舊格式、注入字串、三寬 × 三字級）；另以 node Playwright 對真實 `latest.json`＋上列範例量測：
+  375／390／1280 × 根字級 100／130／160% 共 9 格，`scrollWidth == innerWidth`、說明行與 6 個分頁鈕無重疊、console／pageerror 0、`status.json` 請求 1 次。
+- **全套測試**（整輪，`python -m pytest tests/ -q`，另裝 `playwright==1.63.0`，本容器淺層 clone）：9 failed／2,590 passed／25 skipped／2 errors；同一容器以 `git worktree` 取 `533f034` 基準全跑為
+  9 failed／2,451 passed／25 skipped／2 errors。兩邊失敗清單逐行相同（`diff` 無輸出）：`test_backtest_gate` 8、`test_build_trial::test_trial_market_inputs_no_change_is_identity` 1、
+  `test_uncalibrated_mode` 2 errors（與本批無關的既有失敗）。新增測試 139 例。
+  （第一版 `85cde2b` 曾讓 `test_daily_workflow_red_light_ifs_require_success_outcome` 變紅：該測試的求值器沒有模擬「無狀態函式＝隱含 `success()`」，已修正求值器並補釘 web 紅燈字面。）
+- **spec 檢查**：`check_dims.py` 問題 0、`inject_test.py` 32／32、`tblcheck.py` 問題 0、`gen_b5.py` 後 `git diff --exit-code spec/` 無差異。
+- **真實 repo 的淺層 clone**（`--depth 1`）：把上列範例放進 `data/web/status.json` 並 commit 後實跑閘門——12-19 23:30、12-20 08:45 為 `skip=1`；12-20 10:00、15:00 為 `skip=0`（時段外）；
+  12-20 22:30 為 `skip=0`（班次日已換）；再加一個只動 `data/events/` 與 `runs/collect/<T>-am.json` 的 commit 仍 `skip=1`；改 `data/pool.json` 的 commit 後 `skip=0`（資料指紋已變）。
+
+### 36.9 已知限制
+
+- **合併後要等下一次真的出現 `DailyCoreError` 才能實證**（階段⑤）；在那之前只有本機模擬與推演。屆時應核對：首班紅燈且狀態檔帶 `gate`、其餘班綠燈且無 commit、`halt.runs` 只加一。
+- **已修掉的三條路徑（獨立驗收對 `85cde2b` 重現）**：(a) 實跑班 11:50 起跑、12:05 才寫 halted，班次日被寫成當天；(b) 08:45 班延遲到 12:05 實跑失敗，成為當天班次日的「那一次」；
+  (c) 下午手動不帶 `date` 的實跑失敗（含 `force`）——三者原本都會讓當晚 22:30 起五班全被略過。現在班次日取起跑當下的值，且只有排程時段內起跑的班才有資格（§36.4）。
+- **`force`（或任何解除後）的實跑成功、但 Commit & push 失敗**：main 上仍是原來的 halted＋`gate`（成功的產出沒進 main），同日其餘排程班照舊略過；該班本身紅燈有 Notify，
+  要再跑得再手動 `force`，否則等下一個班次日首班。
+- **上游快照造成的不一致會被延後**（§36.2）：「排名池不一致」也取決於當班抓到的 `TaiwanStockInfo`；上游同一晚更正時，被略過的班本來可能成功，現在要到下一個班次日首班或手動 `force`。
+- **資料指紋範圍外的資料修正不解除**：`data/web/`、`data/events/`、`runs/collect/` 的非原料包、`data/limits/`、`data/pick/`（`daily_run.py` 都不讀）。`docs/`、`index.html`、`tests/`、
+  其他 workflow 的改動同樣不解除。範圍內路徑若日後新增「每日班以外的排程」寫入者，會變成一直解除（只是多實跑，不會漏跑）。
+- **排程時段是寫死的時鐘範圍**（22:30～10:00）：Worker 的班次時點若調整到範圍外，那些班會永遠實跑（閘門形同失效但不會漏跑）；調整班次要一併改 `ELIGIBLE_FROM_HM`／`ELIGIBLE_UNTIL_HM`。
+  時段內的手動不帶 `date` 實跑與排程班無法區分，失敗時同樣算「當晚那一次」。
+- **名單外的不可重試錯誤仍每班實跑、每班告警**（名單從嚴，只有 `DailyCoreError`）；要加類別改 `daily_gate.NON_RETRYABLE`。
+- **略過的班不產出試算卦**：08:15／08:45 兩班被略過時 build trial 不跑（與現行「每日班失敗則試算不跑」一致）；也不更新 limits／pick／ev 等其他產物。
+- **當日首班沒寫成 halted 時沒有略過資格**：首班被取消或逾時（不寫 halted）、中止步驟 push 失敗、`build_status.py --aborted` 失敗、閘門步驟沒寫出班次日 output、HEAD 的 `cross.json` 讀不到——下一班都照常實跑
+  （fail-open；各自仍有 Notify 或 warning）。反過來，若前一日的 halted 仍在、今日首班被取消：`gate.shift_day` 是昨天，下一班照常實跑。
+- **說明行的「今日」是寫檔當下的說法**：前端不比時鐘，換班次日後到下一班實跑之前（例如隔日中午到 22:30）仍顯示「今日已暫停重試」；這段時間本來也沒有排程班。
+- **班次日以台北 12:00 為界**：在 12:00 前後手動 dispatch 會落在不同班次日；班次日不判斷交易日（Worker 本來就只在交易日 dispatch）。
+- 類別名相等才算：日後若新增 `DailyCoreError` 的子類別，不會自動納入。
+- 一個班次日至多一封信，是提醒不是升級：沒有「連續第 N 天同一錯誤」的額外通知。
+- Worker `/status` 的 `updated_at` 與入口站 tooltip 在不可重試的中止期間停在當日首班中止時刻（§36.5）。

@@ -23,6 +23,11 @@
 `status`＝`halted`、`note`，並加 `halt:{since, runs, error_class, last_ok_generated_at, prev_status}`。`runs` 每班加一 → 內容有變 →
 每個中止班都重寫、`generated_at`＝最近一次中止班的時刻（上次成功的時刻另存 `halt.last_ok_generated_at`）。既有檔讀不到／壞檔 →
 以 `latest.json`／`data/scores/` 現況組最小骨架。成功的班照舊走 `build()`、不帶 `halt`（自動解除）。
+
+**重試閘門（docs/P4-PREVIEW.md §36）**：`halt.gate`＝這次中止的「略過資格」。例外類別在 `daily_gate.NON_RETRYABLE` 內、且 HEAD 的
+程式指紋、資料指紋與狀態快照資料日都取得到，且閘門步驟傳來的起跑時刻（`--gate-started`）在排程時段內時＝
+`{shift_day, code_fp, data_fp, last_date}`（`shift_day` 取 `--gate-shift-day`，不另取時鐘），否則 null（可重試錯誤、`--no-gate`、白天起跑、非 git 目錄）。
+同一班次日其餘班次由 daily.yml 的閘門步驟（`scripts/daily_gate.py`）據此略過；略過的班不寫檔，所以 `halt.runs` 只計實跑的班。
 """
 from __future__ import annotations
 
@@ -34,6 +39,12 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:                                    # 同目錄、純標準庫；載不進來（不該發生）時只是不給略過資格，狀態檔照寫
+    import daily_gate as GATE  # noqa: E402
+except Exception:  # noqa: BLE001
+    GATE = None
 
 SCHEMA = 1
 TPE = dt.timezone(dt.timedelta(hours=8))
@@ -232,7 +243,7 @@ def make_note(status: str, date: str | None, waiting: dict | None, degraded: lis
     return f"正常：資料日 {date}。"
 
 
-ERR_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+ERR_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")      # \Z：結尾換行不得通過
 GEN_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
 OK_STATUSES = ("ok", "waiting", "degraded")
 
@@ -249,12 +260,15 @@ def _gen(x: Any) -> str | None:
     return x if isinstance(x, str) and GEN_RE.match(x) else None
 
 
-def halt_note(runs: int, since: str, date: str | None) -> str:
-    return f"每日班未完成（連續 {runs} 班，自 {since[5:10]} {since[11:16]} 起）；資料停在 {date or '—'}。"
+def halt_note(runs: int, since: str, date: str | None, paused: bool = False) -> str:
+    pre = "需人工處理，今日已暫停重試；" if paused else ""
+    return f"每日班未完成（{pre}連續 {runs} 班，自 {since[5:10]} {since[11:16]} 起）；資料停在 {date or '—'}。"
 
 
-def build_halted(root: Path, summary_path: Path | None, now: dt.datetime, old: Any) -> dict:
-    """中止狀態：以既有 status.json 為底、資料日不動；見模組說明。"""
+def build_halted(root: Path, summary_path: Path | None, now: dt.datetime, old: Any, allow_gate: bool = True,
+                 gate_shift_day: str | None = None, gate_started: str | None = None) -> dict:
+    """中止狀態：以既有 status.json 為底、資料日不動；見模組說明。`allow_gate=False`（手動帶 date 的補跑）不給略過資格；
+    `gate_shift_day`／`gate_started`＝閘門步驟起跑當下的班次日與時刻（沒給或不合 → 不給資格）。"""
     root = Path(root)
     now_s = now.astimezone(TPE).isoformat(timespec="seconds")
     valid = (isinstance(old, dict) and type(old.get("schema")) is int and old.get("schema") == SCHEMA
@@ -274,10 +288,18 @@ def build_halted(root: Path, summary_path: Path | None, now: dt.datetime, old: A
         runs, since = 1, now_s
         last_ok = _gen(old.get("generated_at")) if valid and old.get("status") in OK_STATUSES else None
         prev = old.get("status") if valid else None
+    ec = abort_error_class(summary_path)
+    gate = None
+    if allow_gate and GATE is not None and ec in GATE.NON_RETRYABLE:      # 只有不可重試錯誤才動 git；取不到（非 git 目錄等）→ None＝下一班照常實跑
+        try:
+            gate = GATE.make_gate(ec, gate_shift_day, gate_started, GATE.code_fingerprint(root), GATE.data_fingerprint(root),
+                                  GATE.head_last_date(root))
+        except Exception:  # noqa: BLE001 —— 閘門資訊取不到不得讓中止狀態寫不出去
+            gate = None
     base.update({"generated_at": now_s, "status": "halted",
-                 "halt": {"since": since, "runs": runs, "error_class": abort_error_class(summary_path),
+                 "halt": {"since": since, "runs": runs, "error_class": ec, "gate": gate,
                           "last_ok_generated_at": last_ok, "prev_status": prev if prev in OK_STATUSES else None},
-                 "note": halt_note(runs, since, base.get("date"))})
+                 "note": halt_note(runs, since, base.get("date"), paused=gate is not None)})
     return base
 
 
@@ -311,12 +333,17 @@ def main(argv=None) -> int:
     ap.add_argument("--now", default=None, help="ISO 時刻（測試注入；無時區視為台北）")
     ap.add_argument("--aborted", action="store_true",
                     help="每日班中止：以既有 status.json 為底寫 status=halted＋halt（資料日不動；docs/P4-PREVIEW.md §35）")
+    ap.add_argument("--no-gate", action="store_true",
+                    help="配 --aborted：不給略過資格（halt.gate＝null；手動帶 date 的補跑用，docs/P4-PREVIEW.md §36）")
+    ap.add_argument("--gate-shift-day", default=None, help="配 --aborted：閘門步驟輸出的班次日（steps.gate.outputs.shift_day）")
+    ap.add_argument("--gate-started", default=None, help="配 --aborted：閘門步驟輸出的起跑時刻（steps.gate.outputs.started_at）")
     a = ap.parse_args(argv)
     root = Path(a.root)
     out = Path(a.out) if a.out else root / "data" / "web" / "status.json"
     old = _read_json(out)
     sp = Path(a.summary) if a.summary else None
-    obj = build_halted(root, sp, parse_now(a.now), old) if a.aborted else build(root, sp, parse_now(a.now), old=old)
+    obj = build_halted(root, sp, parse_now(a.now), old, allow_gate=not a.no_gate, gate_shift_day=a.gate_shift_day or None,
+                       gate_started=a.gate_started or None) if a.aborted else build(root, sp, parse_now(a.now), old=old)
     try:
         changed = write_if_changed(out, obj, old)
     except OSError as e:
@@ -324,7 +351,7 @@ def main(argv=None) -> int:
         return 2
     if a.aborted:
         print(f"[status] halted date={obj.get('date')} runs={obj['halt']['runs']} since={obj['halt']['since']} "
-              f"error_class={obj['halt']['error_class']} {'已寫' if changed else '內容未變、不重寫'} {out}")
+              f"error_class={obj['halt']['error_class']} gate={'有（同班次日其餘班次將略過）' if obj['halt']['gate'] else '無'} {'已寫' if changed else '內容未變、不重寫'} {out}")
         return 0
     print(f"[status] {obj['status']} date={obj['date']} degraded={obj['degraded']} "
           f"{'已寫' if changed else '內容未變、不重寫'} {out}")

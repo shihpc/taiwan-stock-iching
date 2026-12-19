@@ -260,7 +260,7 @@ def test_codes_match_frontend():
 # ---------------------------------------------------------------------------
 # 每日班中止狀態（docs/P4-PREVIEW.md §35）：--aborted
 OUT = lambda r: r / "data" / "web" / "status.json"  # noqa: E731
-HKEYS = {"since", "runs", "error_class", "last_ok_generated_at", "prev_status"}
+HKEYS = {"since", "runs", "error_class", "last_ok_generated_at", "prev_status", "gate"}   # gate：§36（非 git 目錄 → null）
 
 
 def run_aborted(root: Path, now: str, summary="default") -> dict:
@@ -286,7 +286,7 @@ def test_halted_first_then_increments_then_recovers(root):
     # 首次：以舊檔為底，資料日與上次成功的內容原樣保留
     for k in ("date", "scores_date", "run", "waiting", "products", "checks", "degraded", "schema"):
         assert h1[k] == ok[k], k
-    assert h1["halt"] == {"since": "2026-10-19T22:31:05+08:00", "runs": 1, "error_class": "DailyCoreError",
+    assert h1["halt"] == {"since": "2026-10-19T22:31:05+08:00", "runs": 1, "error_class": "DailyCoreError", "gate": None,
                           "last_ok_generated_at": NOW, "prev_status": "ok"}
     assert h1["generated_at"] == "2026-10-19T22:31:05+08:00"
     assert h1["note"] == f"每日班未完成（連續 1 班，自 10-19 22:31 起）；資料停在 {D}。"
@@ -338,7 +338,7 @@ def test_halted_when_old_status_missing_or_bad(root, old):
     h = run_aborted(root, "2026-10-19T22:31:05+08:00")
     assert h["date"] == D and h["scores_date"] == D and h["run"] is None and h["checks"] is None and h["products"] is None
     assert h["degraded"] == [] and h["waiting"] is None
-    assert h["halt"] == {"since": "2026-10-19T22:31:05+08:00", "runs": 1, "error_class": "DailyCoreError",
+    assert h["halt"] == {"since": "2026-10-19T22:31:05+08:00", "runs": 1, "error_class": "DailyCoreError", "gate": None,
                          "last_ok_generated_at": None, "prev_status": None}
     assert run_aborted(root, "2026-10-19T23:31:05+08:00")["halt"]["runs"] == 2       # 骨架也能接著數
     (root / "data" / "web" / "latest.json").unlink()                                 # 連 latest.json 都讀不到

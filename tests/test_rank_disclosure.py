@@ -175,9 +175,9 @@ def test_pick_verify_text_matches_holdout_result():
 
 def test_pick_candidates_removed():
     """沒過的後果：畫面不得再出現候選級區塊；常駐標示寫明驗證沒過。要恢復須有新的登錄與裁定。"""
-    assert "驗證沒過" in _const("PICK_RANK_TXT") and "不是候選名單" in _const("PICK_RANK_TXT")
+    assert "短線沒過，波段與中期樣本不足" in _const("PICK_RANK_TXT") and "不是候選名單" in _const("PICK_RANK_TXT")
     tags = re.search(r"^const PICK_TAGS = \[(.*?)\];$", HTML, re.MULTILINE).group(1)
-    assert '"歷史驗證沒過"' in tags and "非保證" in tags and "未經回測" not in tags
+    assert '"短線歷史驗證沒過"' in tags and "非保證" in tags and "未經回測" not in tags
     sect = HTML[HTML.index("// ---------- 選多空（P4-L3"):HTML.index("// ---------- 試算卦（#77 T3")]
     code = "\n".join(ln for ln in sect.splitlines() if not ln.lstrip().startswith("//"))
     for w in ("pickCand", ".lists", ".cand", "放空公開資格", "研究候選"):

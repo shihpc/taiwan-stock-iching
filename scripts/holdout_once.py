@@ -72,6 +72,7 @@ HIST_N = 250                           # ＝build_pick.HIST_N（融資 P_hist �
 FIELDS = ("open", "high", "low", "close", "amount", "volume", "margin", "short")
 PRICE_SQL = ("open", "max", "min", "close", "Trading_money", "Trading_Volume")
 MARGIN_TABLE, F_MARGIN, F_SHORT = "raw_margin", "MarginPurchaseTodayBalance", "ShortSaleTodayBalance"
+K_MULTI = 216                          # 登錄書 §1.5
 RC_DONE, RC_ABORT, RC_USED = 0, 2, 4
 
 
@@ -104,6 +105,7 @@ class Panel:
         self.data: dict[str, np.ndarray] = {}
         self.pos = {cal[i]: i - lo for i in range(lo, hi)}
         self.has_short = False
+        self.d2_checked = self.no_margin = 0       # 個股日數：有融券值（D2 查得到）／當日沒有融資值
 
     def put(self, sid: str, date: str, field: str, v: Any) -> None:
         p, f = self.pos.get(date), num(v)
@@ -184,8 +186,10 @@ def day_lists(t: int, pan: Panel, factors: Mapping[str, tuple], flags: Mapping[t
         exs = set(fac[0]) if fac else set()
         rm = P.risk_metrics(o, h, lo, c, np.asarray([d in exs for d in dates]), rules.atr_method)
         m, sh = num(w["margin"][-1]), num(w["short"][-1])
-        checked = use_short and pan.has_short and (m is not None or sh is not None)
+        checked = use_short and pan.has_short and sh is not None
         ratio = 100.0 * sh / m if checked and sh is not None and m is not None and m > 0 else None
+        pan.d2_checked += checked
+        pan.no_margin += m is None
         ded = P.deductions(P.ret_n(c), ratio, checked, num(c[-1]), P.ma_last(c), P.margin_phist(w["margin"], rules))
         per[sid] = {"mk": s["mk"], "rm": rm, "ded": ded, "liq": P.liquidity(w["amount"], w["volume"])["ok"], "h": s["h"]}
     vthr = {m: P.v_threshold(p["rm"]["v"] for p in per.values() if p["mk"] == m) for m in P.MARKETS}
@@ -229,7 +233,7 @@ def segment_lists(cache: Path, store: ScoreStore, dv: str, cal: list[str], seg: 
     for d in P.DIRECTIONS:
         share[d] = sum(any(out[i][(m, PRIMARY_HORIZON)][d] for m in P.MARKETS) for i in elig) / len(elig)
         need(share[d] >= MIN_LIST_DAY_SHARE, f"{label}：短線{d} 名單只有 {share[d]:.0%} 的合格日非空（需 ≥{MIN_LIST_DAY_SHARE:.0%}）")
-    return {"lists": out, "bounds": (p0, p1), "nonempty_share": share, "short_ratio_used": pan.has_short}
+    return {"lists": out, "bounds": (p0, p1), "nonempty_share": share, "short_ratio": {"column": pan.has_short, "checked": pan.d2_checked, "no_margin": pan.no_margin}}
 
 
 # ---------------------------------------------------------------------------
@@ -376,17 +380,30 @@ def report(res: dict) -> str:
         for k, o in res[sec].items():
             hz, d = k.split("|")
             tail = f"  → {READ_TXT[o['read']]}" if sec == "lists" else ""
-            L.append(f"  {HZ_TXT[hz]}{DIR_TXT[d]} {o['h']:>2} 日  超額 {pct(o['excess'])}  t {fnum(o['t'])}  前半 {pct(o['halves'][0])}  後半 {pct(o['halves'][1])}"
+            L.append(f"  {HZ_TXT[hz]}{DIR_TXT[d]} {o['h']:>2} 日  超額 {pct(o['excess'])}  t {fnum(o['t'])}（lag 2h：{fnum(o['t_2h'])}）  前半 {pct(o['halves'][0])}  後半 {pct(o['halves'][1])}"
                      f"  名單日 {o['days']}  檔次 {o['names']}{tail}")
         L.append("")
     L.append("登錄書 v2 對總分的判定（IC≥0.03 且 t≥2 等三類全過才採用）")
     for c in res["registered"]:
         L.append(f"  {c['market']} {HZ_TXT[c['horizon']]}  IC {c['ic']['ic_mean']:+.4f}  t {fnum(c['ic']['nw_t_h'])}  → {c['verdict']}")
-    L += ["", "=== 請把下面兩行貼回 ==="]
+    sr = res["short_ratio"]
+    L += ["", f"揭露：登錄書 K＝{K_MULTI}，門檻是未經多重比較校正的名目值；權重候選②③與逐爻假說沒有算，這段資料用過後也不再算。",
+          f"融券扣分（D2）有資料可查的個股日 {sr['checked']}；沒有融資值的個股日 {sr['no_margin']}。第 {res['attempt']} 次走到算報酬這一步。",
+          "", "=== 請把下面兩行貼回 ==="]
     for d in P.DIRECTIONS:
         o = res["lists"][f"{PRIMARY_HORIZON}|{d}"]
         L.append(f"HOLDOUT {DIR_TXT[d]}：{READ_TXT[o['read']]}｜超額 {pct(o['excess'])}｜t {fnum(o['t'])}｜前後半 {pct(o['halves'][0])}／{pct(o['halves'][1])}｜{o['days']} 日")
     return "\n".join(L) + "\n"
+
+
+def mark_started(work: Path, root: Path) -> int:
+    """算保留段報酬之前留下紀錄（第幾次走到這一步、用哪個程式）。中途當掉可以重跑，但次數會寫進結果檔。"""
+    f = work / "started.json"
+    log = json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
+    log.append({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "head": EXP.git_head(root),
+                "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()})
+    f.write_text(json.dumps(log, indent=1) + "\n", encoding="utf-8")
+    return len(log)
 
 
 def run(a: argparse.Namespace) -> int:
@@ -395,7 +412,9 @@ def run(a: argparse.Namespace) -> int:
     result = work / "result.json"
     if result.exists():
         print(f"保留段已經用過，結果在 {result}；不重算。\n")
-        print((work / "report.txt").read_text(encoding="utf-8"))
+        txt = report(json.loads(result.read_text(encoding="utf-8")))
+        (work / "report.txt").write_text(txt, encoding="utf-8")      # 由結果檔重寫：上次若停在寫報告之前也補得回來
+        print(txt)
         return RC_USED
     t_start = time.monotonic()
     calendar = root / "data" / "calendar_tpe.json"
@@ -425,6 +444,7 @@ def run(a: argparse.Namespace) -> int:
         print("== 2 保留段名單（還沒看報酬）", flush=True)
         hl = segment_lists(cache, store, dv, cal, HOLDOUT, t0, "保留段")
         print("== 3 保留段報酬與檢定", flush=True)
+        attempt = mark_started(work, root)
         hdir = export_segment(cache, work, calendar, dv, "holdout", HOLDOUT)
         cells = registered_cells(hdir, "holdout", cal, hl["bounds"], rank_table)
         finalize_registered(cells, peers)
@@ -435,15 +455,14 @@ def run(a: argparse.Namespace) -> int:
     res = BS._jsonable({
         "schema": SCHEMA, "rule": RULE, "holdout": [cal[p0], cal[p1 - 1]], "head": EXP.git_head(root), "params_sha": sha, "data_version": dv,
         "t0_version": t0.get("version"), "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "short_ratio_used": hl["short_ratio_used"], "nonempty_share": hl["nonempty_share"], "elapsed_sec": round(time.monotonic() - t_start, 1),
+        "short_ratio": hl["short_ratio"], "attempt": attempt, "nonempty_share": hl["nonempty_share"], "elapsed_sec": round(time.monotonic() - t_start, 1),
         "rehearsal_ic_diff": diff, "rehearsal_lists": vtests, "lists": tests, "registered": cells,
         "daily_lists": {cal[i]: {f"{m}|{hz}": v for (m, hz), v in d.items()} for i, d in hl["lists"].items()}})
     txt = report(res)
-    work.mkdir(parents=True, exist_ok=True)
-    (work / "report.txt").write_text(txt, encoding="utf-8")
     tmp = result.with_suffix(".tmp")
-    tmp.write_text(json.dumps(res, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
-    tmp.replace(result)
+    tmp.write_text(json.dumps(res, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
+    tmp.replace(result)                                   # 鎖先落地，才有任何看得到數字的東西（報告、螢幕）
+    (work / "report.txt").write_text(txt, encoding="utf-8")
     print("\n" + txt)
     return RC_DONE
 
@@ -457,7 +476,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run(a)
     except Exception as e:  # noqa: BLE001 — 任何例外都中止、不留結果檔
-        print(f"!! 中止（沒有寫出結果）：{type(e).__name__}: {e}", file=sys.stderr)
+        used = (Path(a.cache_dir) / "holdout" / "result.json").exists()
+        print(f"!! 中止（{'結果檔已寫出，重跑同一行即可補印' if used else '沒有寫出結果'}）：{type(e).__name__}: {e}", file=sys.stderr)
         return RC_ABORT
 
 

@@ -28,6 +28,8 @@ else
 fi
 echo "== hetzner_holdout $TO  $(date -u +%FT%TZ)  log=$LOG  script=$0"
 
+exec 9>cache/holdout.lock
+flock -n 9 || { echo "!! 另一個 hetzner_holdout.sh 還在跑，這次不執行"; exit 2; }
 echo "== 0 同步 main 並核對 HEAD"
 git reset -q
 restore_calendars() {
@@ -56,6 +58,7 @@ BR="hetzner/holdout-${TO}"
 echo "== 1 檢查保留段是否已經用過"
 USED=$(git ls-remote --heads origin 'refs/heads/hetzner/holdout-*')
 if [ -n "$USED" ]; then echo "!! 遠端已有保留段結果分支，代表已經用過，不再執行："; echo "$USED"; exit 4; fi
+if git cat-file -e HEAD:runs/holdout/result.json 2>/dev/null; then echo "!! main 上已有 runs/holdout/result.json，代表已經用過，不再執行"; exit 4; fi
 
 echo "== 2 holdout_once（先彩排、再正式；要一段時間）"
 set +e

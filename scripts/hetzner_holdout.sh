@@ -3,8 +3,8 @@
 #   指令見 docs/P4-PREVIEW.md §37.4（先 git show 取本檔到 /tmp 再執行，主機工作樹還沒更新也能跑）
 # 做的事：0 同步 main（HEAD 前進即改用新版腳本重新執行）→ 1 確認遠端沒有 hetzner/holdout-* 分支（有＝已經用過，停）
 #   → 2 `holdout_once.py`：先彩排驗證段、再建保留段名單、最後才算報酬；結果寫 cache/holdout/ → 3 複製到 runs/holdout/、commit 到
-#   分支 hetzner/holdout-<TO> 並 push。TO 只拿來命名分支。中途失敗即停，不留結果檔；重貼同一行可重跑。
-# 只差 push 沒成功時重貼：結果檔已存在（rc 4），不重算、直接補推。不連 FinMind、不需 token、不寫資料庫。
+#   分支 hetzner/holdout-<TO> 並 push。TO 只拿來命名分支。中途失敗即停，不留結果檔；重跑同一支腳本即可（失敗時畫面會印出要貼的那一行）。
+# 只差 push 沒成功時重跑：結果檔已存在（rc 4），不重算、直接補推。不連 FinMind、不需 token、不寫資料庫。
 set -euo pipefail
 # 自我複製後執行（同 hetzner_pit.sh，2026-09-17 第二輪實跑踩到）：bash 邊讀邊執行、第 0 步 `git pull` 換掉本檔後正在跑的仍是舊版。
 # ①先把自己複製到暫存檔再執行；②第 0 步 pull 後若 HEAD 前進，改用 repo 內的新版重新執行（HETZNER_HO_PULLED=1 讓新版不再重複這一步）。
@@ -28,6 +28,7 @@ else
 fi
 echo "== hetzner_holdout $TO  $(date -u +%FT%TZ)  log=$LOG  script=$0"
 
+RETRY="HETZNER_HO_REPO=$REPO_DIR bash /tmp/holdout.sh $TO"
 exec 9>cache/holdout.lock
 flock -n 9 || { echo "!! 另一個 hetzner_holdout.sh 還在跑，這次不執行"; exit 2; }
 echo "== 0 同步 main 並核對 HEAD"
@@ -41,10 +42,10 @@ restore_calendars
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "!! 工作樹有未提交的追蹤檔改動，先處理再跑："; git status --short --untracked-files=no; exit 2
 fi
-git fetch -q origin main
+git fetch -q origin main 9>&-
 git checkout -q main
 HEAD_BEFORE=$(git rev-parse HEAD)
-git pull -q --ff-only origin main
+git pull -q --ff-only origin main 9>&-
 git log -1 --format='HEAD %h %ci %s'
 if [ "$(git rev-parse HEAD)" != "$HEAD_BEFORE" ] && [ -z "${HETZNER_HO_PULLED:-}" ]; then
   echo "== main 已由 ${HEAD_BEFORE:0:7} 前進到 $(git rev-parse --short HEAD)，改用新版 scripts/hetzner_holdout.sh 重新執行"
@@ -65,7 +66,7 @@ set +e
 python3 scripts/holdout_once.py --cache-dir cache --root .
 RC=$?
 set -e
-[ "$RC" = 0 ] || [ "$RC" = 4 ] || { echo "!! holdout_once rc=$RC，停止。請把上面最後十行貼回"; exit "$RC"; }
+[ "$RC" = 0 ] || [ "$RC" = 4 ] || { echo "!! holdout_once rc=$RC，停止。請把上面最後十行貼回；修好後重跑：$RETRY"; exit "$RC"; }
 
 echo "== 3 結果 commit＋push 到 $BR"
 MAIN_SHA=$(git rev-parse --short HEAD)
@@ -78,6 +79,6 @@ git -c user.name="hetzner-holdout" -c user.email="hetzner-holdout@users.noreply.
 PUSH=0
 git push -q origin "$BR" || PUSH=$?
 git checkout -q main
-[ "$PUSH" = 0 ] || { echo "!! push 失敗（rc=$PUSH），結果還在 cache/holdout/，重貼同一行會補推"; exit "$PUSH"; }
+[ "$PUSH" = 0 ] || { echo "!! push 失敗（rc=$PUSH），結果還在 cache/holdout/，不會重算。在這個視窗貼這一行補推：$RETRY"; exit "$PUSH"; }
 grep '^HOLDOUT ' cache/holdout/report.txt
 echo "== done  分支 $BR  log $LOG"

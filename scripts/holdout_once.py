@@ -387,7 +387,7 @@ def report(res: dict) -> str:
     for c in res["registered"]:
         L.append(f"  {c['market']} {HZ_TXT[c['horizon']]}  IC {c['ic']['ic_mean']:+.4f}  t {fnum(c['ic']['nw_t_h'])}  → {c['verdict']}")
     sr = res["short_ratio"]
-    L += ["", f"揭露：登錄書 K＝{K_MULTI}，門檻是未經多重比較校正的名目值；權重候選②③與逐爻假說沒有算，這段資料用過後也不再算。",
+    L += ["", f"揭露：登錄書 K＝{K_MULTI}，門檻是未經多重比較校正的名目值；權重候選②③與逐爻假說未評估，這段資料用過後也不再算。流動性門檻只用日均成交 0.3 億一個值。",
           f"融券扣分（D2）有資料可查的個股日 {sr['checked']}；沒有融資值的個股日 {sr['no_margin']}。第 {res['attempt']} 次走到算報酬這一步。",
           "", "=== 請把下面兩行貼回 ==="]
     for d in P.DIRECTIONS:
@@ -460,8 +460,13 @@ def run(a: argparse.Namespace) -> int:
         "daily_lists": {cal[i]: {f"{m}|{hz}": v for (m, hz), v in d.items()} for i, d in hl["lists"].items()}})
     txt = report(res)
     tmp = result.with_suffix(".tmp")
-    tmp.write_text(json.dumps(res, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
-    tmp.replace(result)                                   # 鎖先落地，才有任何看得到數字的東西（報告、螢幕）
+    try:
+        tmp.write_text(json.dumps(res, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
+        tmp.replace(result)
+    except OSError:
+        tmp.unlink(missing_ok=True)                       # 不留半套結果
+        raise
+    # 鎖（結果檔）已落地，才有任何看得到數字的東西（報告、螢幕）
     (work / "report.txt").write_text(txt, encoding="utf-8")
     print("\n" + txt)
     return RC_DONE

@@ -386,7 +386,8 @@ def test_result_lock_written_before_anything_visible(world, monkeypatch, tmp_pat
     w = SimpleNamespace(cache=cache, root=world.root)
     assert _run(w) == H.RC_ABORT and not (cache / "holdout" / "report.txt").exists()
     got = capsys.readouterr()
-    assert "HOLDOUT " not in got.out and "沒有寫出結果" in got.err
+    assert "HOLDOUT " not in got.out and "沒有寫出結果" in got.err and "模擬：磁碟滿" in got.err
+    assert not list((cache / "holdout").glob("result.*"))
     assert len(json.loads((cache / "holdout" / "started.json").read_text(encoding="utf-8"))) == 1
 
 

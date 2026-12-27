@@ -236,7 +236,7 @@ def test_pick_ungraded_when_t0_present(root):
     (root / "data" / "pick").mkdir(parents=True)
     (root / "data" / "pick" / "t0.json").write_text("{}", encoding="utf-8")
     j = run(root, ok_summary())
-    assert j["degraded"] == ["pick_ungraded"] and "未啟用門檻分級" in j["note"]
+    assert j["degraded"] == ["pick_ungraded"] and "未套門檻分級" in j["note"]
     write_pick(root, mode="grade", t0={"status": "ok", "version": "q84.40-cb3f2d905846"})
     j = run(root, ok_summary())
     assert j["status"] == "ok" and j["checks"]["pick"]["t0"] == "q84.40-cb3f2d905846" and j["checks"]["pick"]["mode"] == "grade"

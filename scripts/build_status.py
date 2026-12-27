@@ -221,7 +221,7 @@ CODE_TXT = {"summary_missing": "每日班摘要讀不到、本次執行結果未
             "web_stale": "網頁資料未更新", "scores_unreadable": "分數檔讀不到", "ind_stale": "本爻依據未更新",
             "series_gap": "美股／匯率序列有缺日", "series_check_error": "美股／匯率序列檢查失敗",
             "catching_up": "尚有交易日待補", "index_missing": "大盤指數缺值",
-            "pick_stale": "選多空資料未更新", "pick_ungraded": "選多空未啟用門檻分級（暫以方向排名顯示）"}
+            "pick_stale": "選多空資料未更新", "pick_ungraded": "選多空每日快照未套門檻分級（畫面的方向排名不受影響）"}
 
 
 def make_note(status: str, date: str | None, waiting: dict | None, degraded: list[str], run: dict | None,

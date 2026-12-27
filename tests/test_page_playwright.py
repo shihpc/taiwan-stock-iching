@@ -42,12 +42,12 @@ MV_OFF = "今日與前一日模型版本不同，不比較動爻。"
 CAL_T = "部分參數已校準"          # PR-74c 版面整理（§12.9）後的精簡校準句；兩態完整說明在 #disc「詳細說明」
 CAL_F = "參數未校準"
 # 裁定 #74 PR-74c（docs/P4-PREVIEW.md §12.9）＋使用者 2026-10-10「非資訊性資料都可以隱藏」：#disc 常駐只留單行最低限度 DISC_REST；
-# 其餘要素（不依卦象吉凶排名／回測結果／保留段未驗證／陰陽定義／校準句 #calTxt）在預設收合的「說明」details 內（DISC_MORE）。
+# 其餘要素（不依卦象吉凶排名／回測結果／陰陽定義／校準句 #calTxt）在預設收合的「說明」details 內（DISC_MORE）。
 # 原「未經回測驗證」「不建吉凶排名」已移除（DISC_GONE）
 DISC_REST = ["非買賣訊號", "AI 研判、非保證"]   # 「預覽版」P4 驗收後拿掉（裁定 #76 Q7）
 DISC_GONE = ["未經回測驗證", "不建吉凶排名"]
 DISC_MORE = ["本站不依卦象吉凶排名",
-             "驗證段短線未通過門檻、波段與中期證據不足（訓練段短線與波段亦未通過），保留段未驗證；目前沒有任何期間通過預先登錄的判定門檻",
+             "短線三段都未通過門檻；波段與中期在驗證段、保留段都證據不足（訓練段波段未通過）；目前沒有任何期間通過預先登錄的判定門檻",
              "本站把個股與大盤的量化狀態對應到 64 卦六爻",
              "陰陽不是買賣指令；爻態只是量化狀態的描述（陽＝較有利上漲、陰＝支撐不足或偏弱、未定＝資料不足）",
              "「部分參數已校準」指部分參數已依訓練段校準、其餘仍為未校準的起點值；尚未校準的參數在校準後數字會變"]
@@ -1434,7 +1434,7 @@ def test_rank_disclosure_and_disclaimer(server, ctx):
     """C5／C6a（使用者 2026-10-10 指示後的版面）：
     - 常駐只有本期間短語 `.rk-s`＝RANK_DISC_S[h]（三期間逐字），分頁免責與完整句都不在收合時的可見文字；
     - 「數字與說明」details 預設收合；展開後 分頁免責 RANK_WARN_TXT（僅為總分排序、非買賣訊號、非候選名單）、完整句 RANK_DISC_H[h]、
-      跨市場句、RANK_MORE_TXT（保留段未驗證／不依卦象吉凶／AI 研判、非保證）、完整計數、名次定義逐字；展開狀態在切期間重繪後保持；
+      跨市場句、RANK_MORE_TXT（保留段已用過／不依卦象吉凶／AI 研判、非保證）、完整計數、名次定義逐字；展開狀態在切期間重繪後保持；
     - 全站 #disc 常駐「非買賣訊號」「AI 研判、非保證」；舊頂部大框與舊常駐行（.rk-line）不存在；1280×900 首屏同時看得到常駐揭露與表頭。"""
     disc, xmkt, note = _html_rank_consts()
     brief, warn, more = _html_rank_brief()
@@ -1443,7 +1443,7 @@ def test_rank_disclosure_and_disclaimer(server, ctx):
     assert p.ev("document.querySelectorAll('#rankWarn, .rkwarn, #rankDisc .rk-line').length") == 0
     for must in ("僅為總分排序", "非買賣訊號", "非候選名單"):
         assert must in warn, must
-    for must in ("不依卦象吉凶", "保留段未驗證", "AI 研判、非保證"):
+    for must in ("不依卦象吉凶", "保留段（2025/1～2026/8）已用過", "AI 研判、非保證"):
         assert must in more, must
     for must in ("非買賣訊號", "AI 研判、非保證"):
         assert must in p.text("#disc .discmin"), must
@@ -2869,7 +2869,8 @@ def test_trial_provisional_branch_with_array_lp(server, ctx):
 
 # ---------------------------------------------------------------------------
 # P4-L3 選多空分頁（docs/P4-PREVIEW.md §26）
-PICK_TAGS_PY = ["AI 研判，未經回測，非保證", "依量化分數排序，不依卦象吉凶", "不代表一定有券可借", "門檻與名額皆為候選假說", "已列入事後驗證"]
+PICK_TAGS_PY = ["AI 研判，非保證", "短線歷史驗證沒過", "依量化分數排序，不依卦象吉凶", "不代表一定有券可借"]
+PICK_MODE_PY = "用 2025/1～2026/8 的歷史資料驗證：短線沒過，波段與中期樣本不足。候選名單已拿掉，下表只是方向排名，不是候選名單。"
 
 
 def wait_pick(p):
@@ -2894,11 +2895,11 @@ def test_pick_lazy_load_and_first_screen(server, ctx):
 
 
 def test_pick_render_long_short(server, ctx):
-    """PK2：常駐標示逐字；排名版說明句；做多表頭與列；做空多扣分前與扣分項欄；不出現候選級／資格字樣。"""
+    """PK2：常駐標示逐字；驗證沒過說明句；做多表頭與列；做空多扣分前與扣分項欄；不出現候選級／資格字樣。"""
     L, T = rank_latest(), base_timeline()
     p = wait_pick(Page(ctx, server, L, T, "#tab=pick"))
-    assert [p.ev(f"document.querySelectorAll('#pick .pkt')[{i}].textContent") for i in range(5)] == PICK_TAGS_PY
-    assert "方向門檻尚未校準，暫不分級：下表只是方向排名，不是候選名單。" in p.text("#pickBox")
+    assert [p.ev(f"document.querySelectorAll('#pick .pkt')[{i}].textContent") for i in range(4)] == PICK_TAGS_PY
+    assert PICK_MODE_PY in p.text("#pickBox")
     assert "基本狀態 S4（陰陰）" in p.text("#pickBox") and "名額（僅供參考）做多 2／做空 7" in p.text("#pickBox")
     heads = p.ev("[...document.querySelectorAll('#pickTbl thead th')].map(e=>e.textContent)")
     assert heads == ["名次", "代號", "股名", "總分", "風險", "交易限制／旗標"]
@@ -2920,7 +2921,7 @@ def test_pick_render_long_short(server, ctx):
         assert w not in main
     p.pg.click('#pickDetail summary'); p.pg.wait_for_timeout(100)
     assert "扣分前 0.92～0.99、扣分後 0.80～0.97" in p.text("#pickDetail")
-    assert "做空分數未經任何回測。" in p.text("#pickDetail") and "總分排序" in p.text("#pickDetail")
+    assert "平均比同市場少漲 0.22%，t 0.77" in p.text("#pickDetail") and "總分排序" in p.text("#pickDetail")
     assert not p.errs, p.errs
     p.close()
 
@@ -2932,7 +2933,8 @@ def test_pick_long_disclosure_uses_rank_disc(server, ctx):
     for h in ("short", "swing", "mid"):
         p = wait_pick(Page(ctx, server, L, T, f"#tab=pick&h={h}" if h != "short" else "#tab=pick"))
         p.pg.click('#pickDetail summary'); p.pg.wait_for_timeout(100)
-        assert p.text("#pickDetail .pk-h") == "總分的逐期間驗證結果：" + disc[h]
+        assert p.text("#pickDetail .pk-hr") == "總分的逐期間驗證結果：" + disc[h]
+        assert "平均比同市場多 0.77%，t 1.83" in p.text("#pickDetail .pk-h")
         p.close()
 
 
@@ -3025,7 +3027,7 @@ def test_pick_rank_tab_untouched(server, ctx):
 
 
 # ---------------------------------------------------------------------------
-# P4-L3b 候選分級（docs/P4-PREVIEW.md §28）
+# 候選分級畫面已拿掉（docs/P4-PREVIEW.md §38）：pick.json 仍是 mode=grade、帶 lists／cand，前端一律不顯示
 def pick_grade_doc(L, short_list=False, empty_long=False, outside=True):
     """mode=grade fixture：每區塊做多候選＝排名前 2 名、做空確認＝排名 1、3，研究＝排名 2；outside=True 時做空另加一檔前 30 名外的候選（只在 cand）。"""
     d = pick_doc(L, mode="grade")
@@ -3051,97 +3053,35 @@ def _grade_latest():
     return L
 
 
-def test_pick_grade_long(server, ctx):
-    """PG1：做多候選表依 lists 順序、門檻／名額／觀望／版本、模式句、排序說明、排名表標題。"""
-    L, T = _grade_latest(), base_timeline()
-    doc = pick_grade_doc(L)
-    p = wait_pick(Page(ctx, server, L, T, "#tab=pick", pick=doc))
-    b = doc["blocks"]["twse|short"]
-    ids = p.ev("[...document.querySelectorAll('#pickCandL tbody tr')].map(t=>t.querySelector('a, .pk-c2').textContent)")
-    assert ids == b["lists"]["long"]
-    t = p.text("#pickBox")
-    assert "方向門檻已依訓練段資料校準" in t and "門檻版本 q84.40-cb3f2d905846" in t
-    assert "名額 2・門檻 65.42・觀望（未列入候選）100 檔" in t
-    assert "做多候選（2 檔）" in t and "候選順序＝分數在池內的百分位減風險等級減項" in t
-    assert "方向排名（前 30，依分數排列；未套門檻、名額與風險減項）" in t
-    assert p.ev("document.querySelectorAll('#pickTbl').length") == 1
-    assert "放空公開資格已確認" not in t
-    assert not p.errs, p.errs
-    p.close()
-
-
-def test_pick_grade_short_groups_and_outside_top30(server, ctx):
-    """PG2：做空分兩組；前 30 名外的候選取 cand 列（分數有值）；名單不足句。"""
-    L, T = _grade_latest(), base_timeline()
-    doc = pick_grade_doc(L, short_list=True)
-    p = wait_pick(Page(ctx, server, L, T, "#tab=pick&pd=short", pick=doc))
-    b = doc["blocks"]["twse|short"]
-    t = p.text("#pickBox")
-    assert "放空公開資格已確認（2 檔）" in t and "做空研究候選（2 檔）" in t
-    assert "不代表一定有券可借" in t and "停券期間未明" in t and "只列為研究參考" in t and "（以扣分前分數比較）" in t
-    assert "名單不足：通過門檻且未被剔除的個股少於名額，依規則不補足。" in t
-    rc = p.ev("[...document.querySelectorAll('#pickCandR tbody tr')].map(t=>t.innerText)")
-    assert len(rc) == 2 and "前三十外" in rc[1] and "50.00" in rc[1] and "66.00" in rc[1]
-    cc = p.ev("[...document.querySelectorAll('#pickCandC tbody tr')].length")
-    assert cc == len(b["lists"]["short_confirmed"])
-    assert not p.errs, p.errs
-    p.close()
-
-
-def test_pick_grade_empty_and_rank_unchanged(server, ctx):
-    """PG3：做多候選空 → 說明句；mode=rank 時沒有候選區塊、沒有排名表標題（L3 行為不變）。"""
-    L, T = _grade_latest(), base_timeline()
-    p = wait_pick(Page(ctx, server, L, T, "#tab=pick", pick=pick_grade_doc(L, empty_long=True)))
-    assert "做多候選（0 檔）" in p.text("#pickBox") and "今日沒有符合條件的個股。" in p.text("#pickBox")
-    assert p.ev("document.querySelectorAll('#pickCandL').length") == 0
-    p.close()
-    p = wait_pick(Page(ctx, server, L, T, "#tab=pick"))
-    assert p.ev("document.querySelectorAll('#pickCands, .pkrankh').length") == 0
-    assert "方向門檻尚未校準，暫不分級" in p.text("#pickBox") and "門檻版本" not in p.text("#pickBox")
-    p.close()
-
-
-def test_pick_grade_undetermined(server, ctx):
-    """PG4：未判定區塊只出原因句，不出候選。"""
-    L, T = _grade_latest(), base_timeline()
-    doc = pick_grade_doc(L)
-    doc["blocks"]["twse|short"].update({"basic_state": "undetermined", "reason": "basic_state_undetermined", "long": [], "short": []})
-    p = wait_pick(Page(ctx, server, L, T, "#tab=pick", pick=doc))
-    assert "基本狀態未判定" in p.text("#pickBox") and p.ev("document.querySelectorAll('#pickCands').length") == 0
-    p.close()
-
-
-def test_pick_grade_injection(server, ctx):
-    """PG5：lists 內非代號字串略過；cand 列與版本字串注入不執行。"""
-    L, T = _grade_latest(), base_timeline()
-    doc = pick_grade_doc(L)
-    b = doc["blocks"]["twse|short"]
-    b["lists"]["long"] = [X_INJ] + b["lists"]["long"]
-    b["cand"]["long"][0] = {**b["cand"]["long"][0], "vi": [X_INJ], "tg": [X_INJ]}
-    doc["t0"]["version"] = X_INJ
-    p = wait_pick(Page(ctx, server, L, T, "#tab=pick", pick=doc))
-    assert p.ev("document.querySelectorAll('#pickCandL tbody tr').length") == 2
-    assert X_INJ in p.text("#pickBox")
-    assert p.ev("window.__xss") is None and p.ev("document.querySelectorAll('#main img').length") == 0
-    p.close()
-
-
-@pytest.mark.parametrize("width", [375, 390, 1280])
-def test_pick_grade_widths(server, browser, width):
-    """PG6：分級畫面三寬度兩方向無頁面級水平捲軸；≤480px 候選表代號欄隱藏、代號併入股名第二行。"""
+@pytest.mark.parametrize("width", [375, 1280])
+def test_pick_grade_file_shows_ranking_only(server, browser, width):
+    """PG1：後端照樣輸出 lists／cand／t0，畫面兩方向都只有方向排名＋驗證沒過說明，沒有候選表、門檻版本或前 30 名外的列。"""
     L, T = _grade_latest(), base_timeline()
     c = browser.new_context(viewport={"width": width, "height": 900})
-    p = wait_pick(Page(c, server, L, T, "#tab=pick", pick=pick_grade_doc(L)))
+    p = wait_pick(Page(c, server, L, T, "#tab=pick", pick=pick_grade_doc(L, short_list=True)))
     for d in ("long", "short"):
         p.pg.click(f'#pick .chip[data-pd="{d}"]'); p.pg.wait_for_timeout(200)
+        t = p.text("#main")
+        assert PICK_MODE_PY in t and p.ev("document.querySelectorAll('#pickTbl').length") == 1
+        for w in ("做多候選（", "放空公開資格", "做空研究候選", "門檻版本", "前三十外", "名單不足"):
+            assert w not in t, (d, w)
+        assert p.ev("document.querySelectorAll('#pickBox table').length") == 1
         sw, iw = p.ev("[document.documentElement.scrollWidth, innerWidth]")
         assert sw <= iw, (width, d, sw, iw)
-        if width <= 480:
-            assert p.ev("getComputedStyle(document.querySelector('#pick table.pkcand .pk-c2')).display") == "block"
-            assert p.ev("getComputedStyle(document.querySelector('#pick table.pkcand th.pk-opt')).display") == "none"
     assert not p.errs, p.errs
     p.close()
     c.close()
+
+
+def test_pick_grade_version_injection(server, ctx):
+    """PG2：lists／t0 內的字串不進畫面，注入不執行。"""
+    L, T = _grade_latest(), base_timeline()
+    doc = pick_grade_doc(L)
+    doc["blocks"]["twse|short"]["lists"]["long"] = [X_INJ]
+    doc["t0"]["version"] = X_INJ
+    p = wait_pick(Page(ctx, server, L, T, "#tab=pick", pick=doc))
+    assert X_INJ not in p.text("#pickBox") and p.ev("window.__xss") is None
+    p.close()
 
 
 @pytest.mark.parametrize("width", [375, 390, 1280])
@@ -3154,7 +3094,7 @@ def test_status_pick_codes(server, browser, width):
     c = browser.new_context(viewport={"width": width, "height": 900})
     p = st_page(c, server, "2026-10-15", "2026-10-15T23:50:00+08:00", status=S)
     st_check(p, "部分降級")
-    assert p.text("#stNote") == "部分降級：選多空資料未更新（選多空分頁可能不顯示）；選多空未啟用門檻分級（暫以方向排名顯示）。"
+    assert p.text("#stNote") == "部分降級：選多空資料未更新（選多空分頁可能不顯示）；選多空每日快照未套門檻分級（畫面的方向排名不受影響）。"
     assert "pick_" not in p.text("body")
     sw, iw = p.ev("[document.documentElement.scrollWidth, innerWidth]")
     assert sw <= iw

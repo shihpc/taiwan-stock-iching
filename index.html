@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>股市易經</title>
-<meta name="description" content="把個股與大盤的量化狀態對應到 64 卦六爻（總分回測：短線未通過門檻、波段與中期證據不足，保留段未驗證）">
+<meta name="description" content="把個股與大盤的量化狀態對應到 64 卦六爻（總分回測：短線未通過門檻、波段與中期證據不足）">
 <meta name="theme-color" content="#0b1120">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b1120'/%3E%3Cg fill='%23e6edf7'%3E%3Crect x='6' y='7' width='20' height='3'/%3E%3Crect x='6' y='14' width='8' height='3'/%3E%3Crect x='18' y='14' width='8' height='3'/%3E%3Crect x='6' y='21' width='20' height='3'/%3E%3C/g%3E%3C/svg%3E">
 <!-- CSP：比照 taiwan-stock-news index.html:11；本頁只有一個內嵌 <script>、零 on*= 屬性、零外連 script／字型。
@@ -311,18 +311,10 @@
   #pickTbl .pkf.rm{color:var(--txt)}
   #pickTbl .pkf.unk{color:var(--und)}
   #pickTbl .pkn{color:var(--muted)}
-  #pickTbl td.pkfl,#pick table.pkcand td.pkfl{white-space:normal;min-width:8.5em}   /* 旗標／扣分項可換行：桌機不必橫捲才看得到 */
-  #pick .pkcands{margin:8px 0 4px}
-  #pick .pkcands h3,#pick h3.pkrankh{font-size:.9rem;color:var(--txt);font-weight:600;margin:10px 0 4px}
-  #pick table.pkcand td{vertical-align:middle}
-  #pick table.pkcand .pk-c2{display:none;color:var(--muted);font-size:.72rem}
-  #pick table.pkcand .pkg{display:inline-block;min-width:1.4em;text-align:center;border:1px solid var(--line);border-radius:6px;margin-right:4px;font-weight:600}
-  #pick table.pkcand .pkv,#pick table.pkcand .pkf{display:inline-block;font-size:.72rem;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 5px;margin:1px 3px 1px 0}
-  #pick table.pkcand .pkf.rm{color:var(--txt)}
-  #pick table.pkcand .pkf.unk{color:var(--und)}
+  #pickTbl td.pkfl{white-space:normal;min-width:8.5em}   /* 旗標／扣分項可換行：桌機不必橫捲才看得到 */
   @media (max-width:480px){
-    #pickTbl .pk-opt,#pick table.pkcand .pk-opt{display:none}
-    #pickTbl .pk-c2,#pick table.pkcand .pk-c2{display:block}
+    #pickTbl .pk-opt{display:none}
+    #pickTbl .pk-c2{display:block}
   }
   /* P4-F 條件篩選（docs/P4-PREVIEW.md §30）：條件格自動換行；結果表沿用 .mtable；≤480px 藏次要欄、代號併入股名欄 */
   #screen .sfdisc{background:var(--chip);border:1px solid var(--line);border-left:2px solid var(--warn);border-radius:8px;padding:4px 10px;margin:6px 0;font-size:.8rem;color:var(--muted)}
@@ -364,13 +356,13 @@
 <!-- P1 免責固定置頂（docs/P4-PREVIEW.md §2 P1）：緊接標題、先於頂列 meta 與入口 tab。
      裁定 #74 PR-74c（§12.9）：①改寫兩處過時語（原「未經回測驗證」→ 訓練＋驗證段已跑的實際結果；原「不建吉凶排名」→「不依卦象吉凶排名」，
      v1.2.2:89 原義是卦象吉凶、與依總分的排序分頁不矛盾）②使用者 2026-10-10 指示「非資訊性資料都可以隱藏」：常駐只留單行最低限度
-     「非買賣訊號・AI 研判、非保證」（P4 驗收後拿掉「預覽版」）；不依卦象吉凶排名、回測結果（無期間通過預先登錄門檻、保留段未驗證）、陰陽定義（原標題下 .sub 一句併入）、
+     「非買賣訊號・AI 研判、非保證」（P4 驗收後拿掉「預覽版」）；不依卦象吉凶排名、回測結果（無期間通過預先登錄門檻）、陰陽定義（原標題下 .sub 一句併入）、
      校準句 #calTxt 都收進「說明」details（預設收合）。#calTxt 換字機制不變（§9 P5：latest.json calibrated===true 才換成 CAL_TRUE_HTML；靜態預設＝未校準）。
      本卡內只用 <span>／<details>／<p>、不放 <div>（tests/explain_cases.mjs 以第一個 </div> 切出本卡內文逐字比對） -->
 <div class="disc" id="disc">
   <span class="discmin"><b>非買賣訊號</b>・<b>AI 研判、非保證</b></span>
   <details id="discMore"><summary>說明</summary>
-    <p>本站不依卦象吉凶排名。回測：總分已跑訓練段與驗證段。驗證段短線未通過門檻、波段與中期證據不足（訓練段短線與波段亦未通過），保留段未驗證；目前沒有任何期間通過預先登錄的判定門檻。各期間數字見「總分排序」分頁。</p>
+    <p>本站不依卦象吉凶排名。回測：總分已跑訓練段、驗證段與保留段（2025/1～2026/8，只能用一次，已用完）。短線三段都未通過門檻；波段與中期在驗證段、保留段都證據不足（訓練段波段未通過）；目前沒有任何期間通過預先登錄的判定門檻。各期間數字見「總分排序」分頁。</p>
     <p>本站把個股與大盤的量化狀態對應到 64 卦六爻。陰陽不是買賣指令；爻態只是量化狀態的描述（陽＝較有利上漲、陰＝支撐不足或偏弱、未定＝資料不足）。「總分排序」分頁只依總分排列。</p>
     <p>校準：<span id="calTxt">參數未校準</span>。此句依資料檔 calibrated 欄位顯示（「資料版本資訊」內同列出該值）；「部分參數已校準」指部分參數已依訓練段校準、其餘仍為未校準的起點值；尚未校準的參數在校準後數字會變。</p>
   </details>
@@ -418,25 +410,25 @@ const KW_RE = /^[1-9][0-9]?$/;   // 卦序：1～2 位、不含前導 0；範圍
 const MARKETS = [["twse","加權指數"],["tpex","櫃買指數"]];
 const MK_LABEL = { twse:"上市", tpex:"上櫃" };
 // ---------- 總分排序分頁常數（docs/P4-PREVIEW.md §12.9，裁定 #74 PR-74c）----------
-// 逐期間揭露（C5）：數字＝runs/backtest/{valid,train}_2026-10-07.json 各格 ic.ic_mean 四捨五入到小數 3 位、負號用 U+2212；
-// verdict rejected＝「未通過門檻」、insufficient＝「證據不足」。tests/test_rank_disclosure.py 讀兩份 json 逐字核對本常數。
+// 逐期間揭露（C5）：數字＝runs/backtest/{valid,train}_2026-10-07.json 與保留段 runs/holdout/result.json（registered）各格 ic.ic_mean 四捨五入到小數 3 位、負號用 U+2212；
+// verdict rejected＝「未通過門檻」、insufficient＝「證據不足」。tests/test_rank_disclosure.py 讀這三份 json 逐字核對本常數。
 // 刻意不寫「總分高者報酬較低」（驗證段短線次要指標頂減底十分位為正，§12.2），只寫「總分高不代表後續報酬較高」
 const RANK_DISC_H = {
-  short: "短線：驗證段 IC 為負（上市 −0.027、上櫃 −0.042），未通過門檻；訓練段 IC 亦為負（上市 −0.007、上櫃 −0.032），未通過門檻。總分高不代表後續報酬較高。",
-  swing: "波段：驗證段證據不足（樣本區塊數未達門檻，不作結論）；訓練段 IC 為負（上市 −0.018、上櫃 −0.056），未通過門檻。總分高不代表後續報酬較高。",
-  mid: "中期：驗證段與訓練段皆證據不足（樣本區塊數未達門檻），不作結論。總分高不代表後續報酬較高。",
+  short: "短線：保留段 IC 接近 0（上市 −0.000、上櫃 0.006），未通過門檻；驗證段 IC 為負（上市 −0.027、上櫃 −0.042），未通過門檻；訓練段 IC 亦為負（上市 −0.007、上櫃 −0.032），未通過門檻。總分高不代表後續報酬較高。",
+  swing: "波段：驗證段與保留段皆證據不足（樣本區塊數未達門檻，不作結論）；訓練段 IC 為負（上市 −0.018、上櫃 −0.056），未通過門檻。總分高不代表後續報酬較高。",
+  mid: "中期：驗證段、訓練段與保留段皆證據不足（樣本區塊數未達門檻），不作結論。總分高不代表後續報酬較高。",
 };
 const RANK_XMKT_TXT = "IC 分市場計算，跨市場混排的可比性未經驗證。";   // §12.4（主對話預設：上市／上櫃同榜＋市場篩選）
 const RANK_RANK_NOTE = "名次在目前篩選範圍內重新計算；同分並列名次（如 1、2、2、4），同分依代號排列；點列可展開各爻。";
-// 常駐短語（PR-74c 版面整理）：只寫驗證段結論（＋必要時訓練段 verdict），不放數字；完整句（含數字）在 RANK_DISC_H、收進 details。
+// 常駐短語（PR-74c 版面整理）：只寫驗證段與保留段結論（＋必要時訓練段 verdict），不放數字；完整句（含數字）在 RANK_DISC_H、收進 details。
 // tests/test_rank_disclosure.py 對兩組常數都讀 json 核對 verdict
 const RANK_DISC_S = {
-  short: "短線：驗證段未通過門檻（IC 為負）",
-  swing: "波段：驗證段證據不足、訓練段未通過門檻",
-  mid: "中期：驗證段與訓練段皆證據不足",
+  short: "短線：驗證段與保留段皆未通過門檻",
+  swing: "波段：驗證段與保留段皆證據不足、訓練段未通過門檻",
+  mid: "中期：驗證段與保留段皆證據不足",
 };
 const RANK_WARN_TXT = "僅為總分排序，非買賣訊號、非候選名單";   // 分頁免責（在「數字與說明」details 內；「非買賣訊號」全站 #disc 常駐）
-const RANK_MORE_TXT = "保留段未驗證；本榜不依卦象吉凶排列；屬 AI 研判、非保證。";
+const RANK_MORE_TXT = "保留段（2025/1～2026/8）已用過，不能再拿來驗證改版；本榜不依卦象吉凶排列；屬 AI 研判、非保證。";
 const RANK_TOP_N = 50;
 const RANK_MK_SET = new Set(["all", "twse", "tpex"]);
 const RANK_MK = [["all", "全部"], ["twse", "上市"], ["tpex", "上櫃"]];
@@ -2098,30 +2090,27 @@ function limEnsure(){
 }
 // ---------- 選多空（P4-L3，docs/P4-PREVIEW.md §24／§26；裁定 #76）----------
 // 資料＝data/web/pick.json（每日班 build_pick 產出；各（市場、期間）兩方向前 30 名）；進「選多空」分頁才同源載入一次。
-// 方向門檻 T0 尚未校準（mode="rank"）：只出方向排名、不標任何候選級／資格字樣（使用者 2026-11-08 決定）。
-// 依 CANON 8 使用者裁定先上線：常駐「AI 研判，未經回測，非保證」並列入事後驗證（§24.7）。所有外來字串一律 esc()。
+// 只出方向排名、不列候選（docs/P4-PREVIEW.md §37.3／§38：保留段驗證沒過，2026-12-28 拿掉候選級畫面）。pick.json 的 lists／cand／t0
+// 仍由每日班產出（快照留作旁證，§24.7），前端一律不讀、不顯示。
+// 常駐標示驗證沒過與非保證；PICK_VERIFY 的數字由 tests/test_rank_disclosure.py 對 runs/holdout/result.json 核對。所有外來字串一律 esc()。
 const PICK = { j: null, done: false, started: false };
 const PICK_MK = [["twse", "上市"], ["tpex", "上櫃"]];
 const PICK_MK_SET = new Set(PICK_MK.map(x => x[0]));
 const PICK_DIR = [["long", "做多"], ["short", "做空"]];
 const PICK_DIR_SET = new Set(PICK_DIR.map(x => x[0]));
 const PICK_STATE = { S1: "S1（陽陽）", S2: "S2（陽陰）", S3: "S3（陰陽）", S4: "S4（陰陰）" };
-const PICK_TAGS = ["AI 研判，未經回測，非保證", "依量化分數排序，不依卦象吉凶", "不代表一定有券可借", "門檻與名額皆為候選假說", "已列入事後驗證"];
-const PICK_RANK_TXT = "方向門檻尚未校準，暫不分級：下表只是方向排名，不是候選名單。";
-const PICK_GRADE_TXT = "方向門檻已依訓練段資料校準：下列候選是門檻、名額、風險等級、流動性與交易限制篩選後的結果，屬 AI 研判，未經回測，非保證。";
-// P4-L3b 候選分級（docs/P4-PREVIEW.md §28）：mode="grade" 時才顯示；文案為主對話措辭
-const PICK_CAND_HEAD = { long: "做多候選", conf: "放空公開資格已確認", res: "做空研究候選" };
-const PICK_CONF_TXT = "交易限制資料當日已查核，未列暫停融券／借券賣出、平盤下放空限制或停券；不代表一定有券可借。";
-const PICK_RES_TXT = "有只暫停融券或只暫停借券賣出、前日跌停（平盤下放空限制）、將停券或停券期間未明，或交易限制未查核等情形，只列為研究參考。";
-const PICK_SHORTLIST_TXT = "名單不足：通過門檻且未被剔除的個股少於名額，依規則不補足。";
-const PICK_NOCAND_TXT = "今日沒有符合條件的個股。";
-const PICK_ORDER_TXT = "候選順序＝分數在池內的百分位減風險等級減項（B 減 2、C 減 5 個百分位點；做空用扣分後分數），同值再依分數高低、代號；所以順序可能與分數高低不一致；「序」欄為候選內序號。";
-const PICK_RANKHEAD_TXT = "方向排名（前 30，依分數排列；未套門檻、名額與風險減項）";
+const PICK_TAGS = ["AI 研判，非保證", "短線歷史驗證沒過", "依量化分數排序，不依卦象吉凶", "不代表一定有券可借"];
+const PICK_RANK_TXT = "用 2025/1～2026/8 的歷史資料驗證：短線沒過，波段與中期樣本不足。候選名單已拿掉，下表只是方向排名，不是候選名單。";
+const PICK_VERIFY = {
+  long: "短線驗證（做多候選，持有 10 日）：平均比同市場多 0.77%，t 1.83，未達門檻 2；前半 +1.52%、後半 +0.02%。",
+  short: "短線驗證（做空候選，持有 10 日）：平均比同市場少漲 0.22%，t 0.77，未達門檻 2；前半 +0.16%、後半 +0.29%。",
+};
+const PICK_VERIFY_NOTE = "未扣交易成本。波段與中期的樣本不足，事先登錄不下結論、跟著同方向的短線結果處理。";
 const PICK_LONG_TXT = "做多方向分數＝六爻總分（與「總分排序」分頁相同）。";
-const PICK_SHORT_TXT = "做空分數＝二～五爻（趨勢、動能、量價、籌碼）反向加權，再依條件扣分（跌深 −10、券資比高且站上月線 −10、融資近一年低檔且下跌 −5）；排序用扣分後分數。11 月實測做空分數與「100 − 總分」高度相關（Spearman 扣分前 0.92～0.99、扣分後 0.80～0.97），並非獨立訊號；做空分數未經任何回測。";
+const PICK_SHORT_TXT = "做空分數＝二～五爻（趨勢、動能、量價、籌碼）反向加權，再依條件扣分（跌深 −10、券資比高且站上月線 −10、融資近一年低檔且下跌 −5）；排序用扣分後分數。11 月實測做空分數與「100 − 總分」高度相關（Spearman 扣分前 0.92～0.99、扣分後 0.80～0.97），並非獨立訊號；做空分數的排名本身沒有另外回測。";
 const PICK_RISK_TXT = "風險等級依違規項數：波動（ATR14÷收盤 ≥ 同市場池內第 80 百分位）、追價（距 20 日均線 ≥ 3 倍 ATR，做空看反向）、跳空（近 3 日 ≥ 1 倍 ATR）、回撤（20 日 ≥ 15%）；缺值視為違規；0 項 A、1 項 B、2 項 C、3 項以上或追價＋高波動為 D。";
-const PICK_LIM_TXT = "方向排名表中的交易限制只標示、不移出排名；方向門檻校準後的候選名單才據以移除或降為研究候選；流動性：近 20 交易日成交金額中位數 ≥ 3,000 萬且每日有成交。";
-const PICK_XREF_TXT = "只看總分高低、不含門檻與風險層，請見「總分排序」分頁。";
+const PICK_LIM_TXT = "交易限制只標示、不移出排名；流動性：近 20 交易日成交金額中位數 ≥ 3,000 萬且每日有成交。";
+const PICK_XREF_TXT = "只看總分高低、不含風險等級與交易限制標示，請見「總分排序」分頁。";
 const PICK_LOAD_TXT = "選多空資料載入中…";
 const PICK_ERR_TXT = "選多空資料無法讀取（未知）。";
 const PICK_OFF_TXT = "選多空資料與分數日期不一致，暫不顯示。";
@@ -2192,39 +2181,7 @@ function pickStatusHtml(j, b){
   const lim = j.lim || {}, d2 = j.d2 || {};
   const limTxt = lim.date_ok === true ? `交易限制資料日 ${esc(limD(lim.date))}` : `交易限制資料日 ${esc(limD(lim.date))} 與分數日期不一致（全部標未檢查）`;
   const d2Txt = d2.status === "ok" ? `融券餘額已取得 ${esc(f(d2.n_checked))} 檔${d2.kept ? "（沿用同日前次）" : ""}` : "融券餘額未取得（軋空扣分未檢查）";
-  const t0v = j.mode === "grade" && j.t0 && typeof j.t0.version === "string" ? `・門檻版本 ${esc(j.t0.version)}` : "";
-  return h + `<div class="meta pkst">${limTxt}・${d2Txt}${t0v}</div>`;
-}
-function pickIds(v){ return pickArr(v).filter(x => typeof x === "string" && CODE_RE.test(x)); }
-// 一組候選：依名單順序列出；列資料取自同區塊的排名列（前 30 外的代號只顯示代號與股名，其他欄「—」）
-function pickCandTable(id, ids, rowsById, dir){
-  const rows = ids.map((c, i) => pickRowHtml({ ...(rowsById[c] || { id: c }), r: i + 1 }, dir)).filter(Boolean);
-  if (!rows.length) return `<div class="hint">${esc(PICK_NOCAND_TXT)}</div>`;
-  const head = `<th>序</th><th class="pk-opt">代號</th><th>股名</th><th>${dir === "short" ? "做空分數" : "總分"}</th>` +
-    (dir === "short" ? `<th class="pk-opt">扣分前</th>` : "") + `<th>風險</th><th>交易限制／旗標</th>` + (dir === "short" ? `<th>扣分項</th>` : "");
-  return `<div class="tblwrap"><table class="mtable pkcand" id="${id}"><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
-}
-function pickCandHtml(b, dir){
-  const L = b.lists;
-  if (!L || typeof L !== "object") return "";
-  const rowsById = {};
-  pickArr(b[dir]).forEach(r => { if (r && typeof r.id === "string") rowsById[r.id] = r; });
-  pickArr(b.cand && b.cand[dir]).forEach(r => { if (r && typeof r.id === "string") rowsById[r.id] = r; });   // 前 30 名外的候選列
-  const nn = b.n || {}, th = b.threshold || {}, sl = L.short_list || {}, w = L.watch || {};
-  const n = pickNum(nn[dir]) ? nn[dir] : "—", t = pickNum(th[dir]) ? th[dir].toFixed(2) : "—";
-  let h = `<div class="pkcands" id="pickCands"><div class="meta pkth">名額 ${esc(n)}・門檻 ${esc(t)}` +
-    `${dir === "short" ? "（以扣分前分數比較）" : ""}・觀望（未列入候選）${esc(pickNum(w[dir]) ? w[dir] : "—")} 檔</div>` +
-    `<div class="meta">${esc(PICK_ORDER_TXT)}</div>`;
-  if (dir === "long"){
-    const ids = pickIds(L.long);
-    h += `<h3>${esc(PICK_CAND_HEAD.long)}（${ids.length} 檔）</h3>` + pickCandTable("pickCandL", ids, rowsById, dir);
-  } else {
-    const c = pickIds(L.short_confirmed), r = pickIds(L.short_research);
-    h += `<h3>${esc(PICK_CAND_HEAD.conf)}（${c.length} 檔）</h3><div class="meta">${esc(PICK_CONF_TXT)}</div>` + pickCandTable("pickCandC", c, rowsById, dir);
-    h += `<h3>${esc(PICK_CAND_HEAD.res)}（${r.length} 檔）</h3><div class="meta">${esc(PICK_RES_TXT)}</div>` + pickCandTable("pickCandR", r, rowsById, dir);
-  }
-  if (sl[dir] === true) h += `<div class="notice pkshort">${esc(PICK_SHORTLIST_TXT)}</div>`;
-  return h + `</div><h3 class="pkrankh">${esc(PICK_RANKHEAD_TXT)}</h3>`;
+  return h + `<div class="meta pkst">${limTxt}・${d2Txt}</div>`;
 }
 function pickInner(){
   if (!PICK.done) return `<div class="hint">${esc(PICK_LOAD_TXT)}</div>`;
@@ -2233,10 +2190,9 @@ function pickInner(){
   const j = PICK.j, b = j.blocks[state.pmk + "|" + state.h];
   if (!b || typeof b !== "object") return `<div class="notice">${esc(PICK_ERR_TXT)}</div>`;
   let h = pickStatusHtml(j, b);
-  h += `<div class="notice pkmode">${esc(j.mode === "grade" ? PICK_GRADE_TXT : PICK_RANK_TXT)}</div>`;
+  h += `<div class="notice pkmode">${esc(PICK_RANK_TXT)}</div>`;
   if (b.reason === "basic_state_undetermined") return h + `<div class="notice">${esc(PICK_UNDET_TXT)}</div>`;
   const dir = state.pd, rows = pickArr(b[dir]).map(r => pickRowHtml(r || {}, dir)).filter(Boolean);
-  if (j.mode === "grade") h += pickCandHtml(b, dir);   // P4-L3b：候選分級在排名表之上
   if (!rows.length) return h + `<div class="notice">${esc(PICK_EMPTY_TXT)}</div>`;
   const head = `<th>名次</th><th class="pk-opt">代號</th><th>股名</th><th>${dir === "short" ? "做空分數" : "總分"}</th>` +
     (dir === "short" ? `<th class="pk-opt">扣分前</th>` : "") + `<th>風險</th><th>交易限制／旗標</th>` + (dir === "short" ? `<th>扣分項</th>` : "");
@@ -2254,7 +2210,8 @@ function pickHtml(){
   h += `<div class="pkdisc" id="pickDisc"><div class="pktags">${PICK_TAGS.map(t => `<span class="pkt">${esc(t)}</span>`).join("")}</div>` +
     `<details id="pickDetail"${state.pmore ? " open" : ""}><summary>說明</summary>` +
     `<p class="pk-d">${esc(state.pd === "short" ? PICK_SHORT_TXT : PICK_LONG_TXT)}</p>` +
-    `<p class="pk-h">${esc(state.pd === "short" ? "做空分數未經任何回測。" : "總分的逐期間驗證結果：" + RANK_DISC_H[state.h])}</p>` +
+    `<p class="pk-h">${esc(PICK_VERIFY[state.pd] + PICK_VERIFY_NOTE)}</p>` +
+    (state.pd === "short" ? "" : `<p class="pk-hr">${esc("總分的逐期間驗證結果：" + RANK_DISC_H[state.h])}</p>`) +
     `<p>${esc(PICK_RISK_TXT)}</p><p>${esc(PICK_LIM_TXT)}</p><p class="pk-x">${esc(PICK_XREF_TXT)}</p></details></div>`;
   return h + `<div id="pickBox">${pickInner()}</div></div>`;
 }
@@ -2730,7 +2687,7 @@ const ST_CODE_TXT = { summary_missing:"每日班摘要讀不到、本次執行�
   web_stale:"網頁資料未更新", scores_unreadable:"分數檔讀不到", ind_stale:"本爻依據未更新（點開六爻依據可能不顯示）",
   series_gap:"美股／匯率序列有缺日（上爻可能受影響）", series_check_error:"美股／匯率序列檢查失敗",
   catching_up:"尚有交易日待補", index_missing:"大盤指數缺值",
-  pick_stale:"選多空資料未更新（選多空分頁可能不顯示）", pick_ungraded:"選多空未啟用門檻分級（暫以方向排名顯示）" };
+  pick_stale:"選多空資料未更新（選多空分頁可能不顯示）", pick_ungraded:"選多空每日快照未套門檻分級（畫面的方向排名不受影響）" };
 const ST_MK_TXT = { twse:"上市", tpex:"上櫃" };
 async function loadStatus(){
   try{

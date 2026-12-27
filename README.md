@@ -1,6 +1,6 @@
 # 股市易經（taiwan-stock-iching）
 
-把個股與大盤的量化狀態對應到 **64 卦六爻**，輸出可讀的現況描述與候選名單。
+把個股與大盤的量化狀態對應到 **64 卦六爻**，輸出可讀的現況描述與方向排名。
 「股市雷達」家族第七站。
 
 > **誠實原則**：技術指標為**現況描述、非買賣訊號**，僅供參考。狀態詞用中性色、不寫該買該賣、不做預測。
@@ -14,7 +14,7 @@
 | P0-B 初始化 | 🔄 進行中（本 commit）|
 | P1 規格 | ✅ 完成，見 `spec/` |
 | P2 資料 | ⬜ 未開工，前置與驗收條件見 `docs/P2-KICKOFF.md` |
-| P3 驗證 | 🟡 進行中：PIT 池、回測資料出口、四源復權（裁定 #51）、`d` 校準、D-3 兩層 parity 結案、**登錄書 v1 凍結（2026-09-28，封存 `docs/pre-registration-v1.md`）→ v2 凍結（2026-10-07，裁定 #71 NaN→Missing 換版，`docs/pre-registration.md` §0；tag `prereg-v2` 待打）**已完成；統計層訓練段＋驗證段已跑（PR-S2，`docs/P3-BACKTEST-VALID.md`：短線兩市場 rejected、波段／中期 insufficient），保留段未跑（`docs/P3-KICKOFF.md`） |
+| P3 驗證 | 🟡 進行中：PIT 池、回測資料出口、四源復權（裁定 #51）、`d` 校準、D-3 兩層 parity 結案、**登錄書 v1 凍結（2026-09-28，封存 `docs/pre-registration-v1.md`）→ v2 凍結（2026-10-07，裁定 #71 NaN→Missing 換版，`docs/pre-registration.md` §0；tag `prereg-v2` 待打）**已完成；統計層訓練段＋驗證段已跑（PR-S2，`docs/P3-BACKTEST-VALID.md`：短線兩市場 rejected、波段／中期 insufficient）；保留段 2026-12-27 已跑一次、用完（同樣短線 rejected、波段／中期 insufficient；選多空名單兩方向都沒過，`docs/P4-PREVIEW.md` §38） |
 | P4 網站 | ✅ **P4 驗收通過、拿掉「預覽版」**（2026-11-20，`docs/P4-PREVIEW.md` §34：六分頁、日 K、事件、選多空、條件篩選、狀態、備份與還原演練）。沿革：🟡 **預覽版**（2026-09-19 使用者裁定與 P3 並行；`docs/P4-PREVIEW.md`）：`index.html` 觀大勢／診個股、`data/web/` 由每日班產；正式版四入口未做；**裁定 #74**（2026-10-09）：上線範圍＝描述性展示＋三期間依總分排序、逐期間標驗證結果（`docs/P4-PREVIEW.md` §12）；74b（資料層三期間 `bs`）與 74c（第 4 個分頁「總分排序」，§12.9）已實作 |
 | P5 盤中 | ⬜ 未開工 |
 

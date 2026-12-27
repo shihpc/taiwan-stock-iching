@@ -456,7 +456,7 @@ const SPEC_TRI_STOCK = {   // spec/stock-iching-plan-v1.2.2.md:105-112 兩欄逐
 const DISC_ORIG = `
   <span class="discmin"><b>非買賣訊號</b>・<b>AI 研判、非保證</b></span>
   <details id="discMore"><summary>說明</summary>
-    <p>本站不依卦象吉凶排名。回測：總分已跑訓練段與驗證段。驗證段短線未通過門檻、波段與中期證據不足（訓練段短線與波段亦未通過），保留段未驗證；目前沒有任何期間通過預先登錄的判定門檻。各期間數字見「總分排序」分頁。</p>
+    <p>本站不依卦象吉凶排名。回測：總分已跑訓練段、驗證段與保留段（2025/1～2026/8，只能用一次，已用完）。短線三段都未通過門檻；波段與中期在驗證段、保留段都證據不足（訓練段波段未通過）；目前沒有任何期間通過預先登錄的判定門檻。各期間數字見「總分排序」分頁。</p>
     <p>本站把個股與大盤的量化狀態對應到 64 卦六爻。陰陽不是買賣指令；爻態只是量化狀態的描述（陽＝較有利上漲、陰＝支撐不足或偏弱、未定＝資料不足）。「總分排序」分頁只依總分排列。</p>
     <p>校準：參數未校準。此句依資料檔 calibrated 欄位顯示（「資料版本資訊」內同列出該值）；「部分參數已校準」指部分參數已依訓練段校準、其餘仍為未校準的起點值；尚未校準的參數在校準後數字會變。</p>
   </details>
@@ -532,19 +532,19 @@ const structural = [
   ["§12.9 C1／C5 揭露常數（完整句＋常駐短語）＋名次說明零禁用詞（S2-5＋#53），另加「候選／推薦／強勢／選多空／連續確認天數／報酬較低」", (() => {
     const extra = ["候選", "推薦", "強勢", "選多空", "連續確認天數", "報酬較低", "較低者"];
     return !FORBID.concat(extra).some(w => JSON.stringify([RANK_DISC_H, RANK_DISC_S, RANK_XMKT_TXT, RANK_RANK_NOTE]).includes(w)); })()],
-  ["§12.9 版面整理：常駐短語三期間齊、各以期間名起頭且含「驗證段」（常駐只有它，分頁免責／完整句／完整計數／名次定義都在 details#rankDetail 內）；分頁免責＝僅為總分排序／非買賣訊號／非候選名單；details 免責含 保留段未驗證／不依卦象吉凶／AI 研判、非保證；舊 RANK_WARN_HTML 大框已移除",
+  ["§12.9 版面整理：常駐短語三期間齊、各以期間名起頭且含「驗證段」（常駐只有它，分頁免責／完整句／完整計數／名次定義都在 details#rankDetail 內）；分頁免責＝僅為總分排序／非買賣訊號／非候選名單；details 免責含 保留段已用過／不依卦象吉凶／AI 研判、非保證；舊 RANK_WARN_HTML 大框已移除",
     [["short", "短線："], ["swing", "波段："], ["mid", "中期："]].every(([k, p]) => typeof RANK_DISC_S[k] === "string" && RANK_DISC_S[k].startsWith(p) && RANK_DISC_S[k].includes("驗證段"))
     && ["僅為總分排序", "非買賣訊號", "非候選名單"].every(w => RANK_WARN_TXT.includes(w))
-    && ["保留段未驗證", "不依卦象吉凶", "AI 研判、非保證"].every(w => RANK_MORE_TXT.includes(w)) && !/RANK_WARN_HTML|id="rankWarn"/.test(html)
+    && ["保留段（2025/1～2026/8）已用過", "不依卦象吉凶", "AI 研判、非保證"].every(w => RANK_MORE_TXT.includes(w)) && !/RANK_WARN_HTML|id="rankWarn"/.test(html)
     && (() => { const f = pickFunc("rankHtml"), d = f.indexOf('<details id="rankDetail"');
       return d > 0 && f.indexOf('class="rk-w"') > d && f.indexOf('class="rk-h"') > d && f.indexOf('class="rk-c"') > d && f.indexOf('class="rk-n"') > d
         && f.indexOf('class="rk-s"') < d && !/<details id="rankDetail" open/.test(f); })()],
-  ["§2 P1／§12.9 #disc 常駐（details 之前）＝單行「非買賣訊號・AI 研判、非保證」（P4 驗收後拿掉「預覽版」）、不含 #calTxt；details#discMore（summary「說明」、無 open 屬性）內含 不依卦象吉凶排名／回測無期間通過預先登錄的判定門檻／保留段未驗證／陰陽定義／#calTxt；.sub 已移除", (() => {
+  ["§2 P1／§12.9 #disc 常駐（details 之前）＝單行「非買賣訊號・AI 研判、非保證」（P4 驗收後拿掉「預覽版」）、不含 #calTxt；details#discMore（summary「說明」、無 open 屬性）內含 不依卦象吉凶排名／回測無期間通過預先登錄的判定門檻／保留段已用完／陰陽定義／#calTxt；.sub 已移除", (() => {
     const m = html.match(/<div class="disc" id="disc">([\s\S]*?)<details id="discMore"><summary>說明<\/summary>([\s\S]*?)<\/details>/);
     if (!m) return false;
     const vis = m[1].replace(/<[^>]*>/g, "").trim(), more = m[2];
     return vis === "非買賣訊號・AI 研判、非保證" && !m[1].includes("calTxt")
-      && ["本站不依卦象吉凶排名", "目前沒有任何期間通過預先登錄的判定門檻", "保留段未驗證", "陽＝較有利上漲、陰＝支撐不足或偏弱、未定＝資料不足", '<span id="calTxt">'].every(w => more.includes(w))
+      && ["本站不依卦象吉凶排名", "目前沒有任何期間通過預先登錄的判定門檻", "短線三段都未通過門檻", "陽＝較有利上漲、陰＝支撐不足或偏弱、未定＝資料不足", '<span id="calTxt">'].every(w => more.includes(w))
       && !/<details id="discMore"[^>]*\bopen\b/.test(html) && !/class="sub"/.test(html); })()],
   ["§12.9 C7 總分排序段落不寫本機儲存、不發請求（rankHtml／rankExpHtml／rankRowHtml 原始碼無 localStorage／sessionStorage／fetch）", (() => {
     const f = pickFunc("rankHtml") + pickFunc("rankExpHtml") + pickFunc("rankRowHtml") + pickFunc("rankRows");

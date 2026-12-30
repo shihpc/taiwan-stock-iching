@@ -229,12 +229,14 @@ def test_bad_files_skip_only_that_day(tmp_path):
     snap(days[5], "0847").write_bytes(b"not gzip")             # 退回 0817 那份 → 仍計
     j = json.loads(gzip.decompress(snap(days[7], "0847").read_bytes())); del j["stock_cols"]
     snap(days[7], "0847").write_bytes(gzip.compress(json.dumps(j).encode()))
-    (tmp_path / f"runs/collect/{days[9]}-daily.json.gz").write_bytes(b"x")
+    oi = lambda d: tmp_path / f"runs/collect/{d}-daily.json.gz"
+    oi(days[9]).write_bytes(oi(days[9]).read_bytes()[:-12])          # 截斷 → EOFError
+    x = bytearray(oi(days[14]).read_bytes()); x[10] = 0xFF; oi(days[14]).write_bytes(bytes(x))     # 壓縮流損毀 → zlib.error
     (tmp_path / f"data/scores/{days[11]}.json").write_text("{")      # 當天與次日（基底）都不計
     git(tmp_path, "add", "-A"); git(tmp_path, "commit", "-qm", "x")
     assert V.main(["--root", str(tmp_path)], now=AFTER) == 0
     res = json.loads((tmp_path / V.OUT_DIR / "result.json").read_text())
-    bad = [days[7], days[9], days[11], days[12]]
+    bad = [days[7], days[9], days[11], days[12], days[14]]
     assert [x["date"] for x in res["skipped"] if x["why"] == V.BAD_WHY] == bad
     n = len(days) - 1 - len(bad)
     assert res["days_eligible"] == n == res["line5"]["days"] == res["stock_line6"]["days"]

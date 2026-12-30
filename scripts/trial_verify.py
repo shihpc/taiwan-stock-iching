@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import zlib
 from math import comb
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -89,7 +90,7 @@ class FirstVersions:
         raw = self._git("show", f"{self.added[path]}:{path}")
         try:
             return json.loads(gzip.decompress(raw) if path.endswith(".gz") else raw)
-        except (OSError, ValueError) as e:
+        except (OSError, EOFError, zlib.error, ValueError) as e:
             raise BadFile(f"{path} 讀不懂：{type(e).__name__}") from e
 
 
@@ -149,6 +150,11 @@ def score_index(doc: Mapping[str, Any]) -> dict[tuple[str, str, str], Mapping[st
     return {(r["market"], r["stock_id"], r["horizon"]): r for r in doc["rows"] if isinstance(r, dict)}
 
 
+def _lines(snap: Mapping[str, Any]) -> list:
+    v = snap.get("changed_market_lines")
+    return v if isinstance(v, list) else []
+
+
 def eligible(paths: Sequence[str], read: Callable[[str], Any], today: str = "") -> tuple[list[dict], list[dict]]:
     """回（可用日, 不計的日）。只看有沒有資料，不碰輸贏。"""
     dates = sorted(m.group(1) for p in paths if (m := SCORE_RE.match(p)))
@@ -180,7 +186,7 @@ def eligible(paths: Sequence[str], read: Callable[[str], Any], today: str = "") 
         snap = got[1]
         nt = snap["night"] if isinstance(snap.get("night"), dict) else {}
         night_ok = nt.get("status") == "ok" and num(nt.get("oi_est")) is not None \
-            and num(nt.get("oi_official_T")) is not None and 5 in (snap.get("changed_market_lines") or [])
+            and num(nt.get("oi_official_T")) is not None and 5 in _lines(snap)
         oi = f"runs/collect/{d}-daily.json.gz"
         a_why = None if night_ok else "夜盤未取得"
         if a_why is None and oi not in have:
@@ -231,7 +237,7 @@ def day_b(snap: Mapping[str, Any], f0: Mapping, f1: Mapping, h: str) -> dict[str
 
 def line6_same(snap: Mapping[str, Any], f1: Mapping) -> bool | None:
     """大盤上爻是否與當晚正式相同（只核對、不判定）；沒換上爻的日子回 None。"""
-    if 6 not in (snap.get("changed_market_lines") or []):
+    if 6 not in _lines(snap):
         return None
     return all(r1(snap["market"][k]["l"][5]) == r1((f1.get((k.split("|")[0], MARKET_ID, k.split("|")[1])) or {}).get("line_6"))
                for k in snap["market"])

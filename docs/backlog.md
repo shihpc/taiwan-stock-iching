@@ -9,7 +9,7 @@
 - `data/web/pick.json` 仍帶前端不再使用的 `lists`／`cand`（2026-12-28 起，`docs/P4-PREVIEW.md` §38.3）：要瘦身時再拿掉，每日快照 `data/pick/<T>.json` 不可動。
 - `scripts/model_diff.py` 報告固定印「保留段未動用」、`docs/P3-CALIBRATION.md` 尚有「尚未動用」：保留段 2026-12-27 已用完，下次改這些檔時一併改字。
 - postmkt 選股二的易經附註（`PK2_ICH_NOTE`）只寫到驗證段，未提保留段結果；結論方向相同，下次改該頁時一併補。
-- 試算卦（裁定 #77）事後驗證方式未定。
+- 試算卦（裁定 #77）驗證：2027-01-23 由 `trial-verify.yml` 自動判定（`docs/P4-PREVIEW.md` §39）；判完要依 §39.4 改畫面，並刪掉該 workflow 的排程。
 以上抄自接手文件，現況未查證。
 
 以下來源＝7710 事故（`docs/P2-DAILY-PLAN.md` §7.8.11），登錄日 2026-12-08：

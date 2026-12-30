@@ -1,0 +1,55 @@
+# 試算卦準確度驗證（docs/P4-PREVIEW.md §39）：期末 2027-01-22 的正式卦落地後判一次，結果 commit 進 runs/trial_verify/。
+# 四天各一班是兜底（GitHub 排程會晚、當晚正式卦也可能隔天才補齊）；腳本自守：期末分數未到只列天數不算輸贏、已有結果就不再算。
+# cron 沒有年份：明年同日會再觸發，但結果檔已在 → no-op。判完改畫面的那個 PR 要一併刪掉 schedule。
+# 不吃 secret、不連外部資料源。
+name: trial-verify
+
+on:
+  schedule:
+    - cron: '30 2 23-26 1 *'    # 台北 1/23～1/26 10:30
+  workflow_dispatch:
+
+permissions:
+  contents: write   # push 結果
+  issues: write     # 失敗告警開 issue 用
+
+concurrency:
+  group: iching-commit
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # 全歷史不可改淺層：要從 git 取分數檔、原料包、快照第一次發布的版本（腳本遇淺層 clone 會中止）
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 判定（還不能判或已判過＝rc 0、不寫檔）
+        run: python scripts/trial_verify.py --root .
+
+      - name: Commit & push（只收 runs/trial_verify；遠端領先則 rebase 重試）
+        run: |
+          if [ ! -d runs/trial_verify ]; then echo "沒有結果可收"; exit 0; fi
+          git config user.name "iching-daily[bot]"
+          git config user.email "iching-daily@users.noreply.github.com"
+          git add runs/trial_verify
+          if git diff --cached --quiet; then echo "沒有產出變更"; exit 0; fi
+          git commit -m "trial-verify: 試算卦準確度判定 $(TZ=Asia/Taipei date '+%F %H:%M')"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            echo "push 失敗，重試 $i"; sleep $((i * 10))
+          done
+          exit 1
+
+      - name: Notify failure
+        if: failure() || cancelled()
+        uses: ./.github/actions/notify-failure
+        with:
+          pipeline: iching-trial-verify

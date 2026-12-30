@@ -42,11 +42,19 @@ MARKET_ID = "__MARKET__"
 OUT_DIR = Path("runs") / "trial_verify"
 TPE = dt.timezone(dt.timedelta(hours=8))
 SNAP_RE = re.compile(r"^runs/trial/(\d{4}-\d{2}-\d{2})-(\d{4})\.json\.gz$")
+BAD_WHY = "檔案讀不懂或缺欄位"
 SCORE_RE = re.compile(r"^data/scores/(\d{4}-\d{2}-\d{2})\.json$")
 
 
 class VerifyError(RuntimeError):
     pass
+
+
+class BadFile(VerifyError):
+    """檔案讀不懂：那份快照或那一天不計（§39.2），不中止整次判定。"""
+
+
+BAD = (BadFile, KeyError, TypeError, ValueError, AttributeError, IndexError)
 
 
 # ---------------------------------------------------------------- 讀 git 最早版本
@@ -82,7 +90,7 @@ class FirstVersions:
         try:
             return json.loads(gzip.decompress(raw) if path.endswith(".gz") else raw)
         except (OSError, ValueError) as e:
-            raise VerifyError(f"{path} 讀不懂：{type(e).__name__}") from e
+            raise BadFile(f"{path} 讀不懂：{type(e).__name__}") from e
 
 
 # ---------------------------------------------------------------- 純函式
@@ -125,10 +133,10 @@ def pick_snapshot(paths: Sequence[str], read: Callable[[str], Any], target: str)
         m = SNAP_RE.match(p)
         if not m or m.group(1) != target:
             continue
-        j = read(p)
         try:
+            j = read(p)
             at = dt.datetime.fromisoformat(j["generated_at"]).astimezone(TPE)
-        except (KeyError, TypeError, ValueError):
+        except BAD:
             continue
         if j.get("status") != "ok" or j.get("target_date") != target or not (WINDOW_HOURS[0] <= at.hour < WINDOW_HOURS[1]):
             continue
@@ -141,11 +149,15 @@ def score_index(doc: Mapping[str, Any]) -> dict[tuple[str, str, str], Mapping[st
     return {(r["market"], r["stock_id"], r["horizon"]): r for r in doc["rows"] if isinstance(r, dict)}
 
 
-def eligible(paths: Sequence[str], read: Callable[[str], Any]) -> tuple[list[dict], list[dict]]:
+def eligible(paths: Sequence[str], read: Callable[[str], Any], today: str = "") -> tuple[list[dict], list[dict]]:
     """回（可用日, 不計的日）。只看有沒有資料，不碰輸贏。"""
     dates = sorted(m.group(1) for p in paths if (m := SCORE_RE.match(p)))
     have = set(paths)
-    days, skipped = [], []
+    days = []
+    # 有試算快照、或就是期末日，卻沒有正式分數檔（只看已過去的日子；今天的正式卦晚上才有）
+    want = {m.group(1) for p in paths if (m := SNAP_RE.match(p))} | ({END} if today >= FALLBACK else set())
+    skipped = [{"date": d, "why": "正式分數缺檔"} for d in sorted(want - set(dates))
+               if START <= d <= END and (today >= FALLBACK or d < (dates[-1] if dates else ""))]
     for i, d in enumerate(dates):
         if not START <= d <= END:
             continue
@@ -156,21 +168,25 @@ def eligible(paths: Sequence[str], read: Callable[[str], Any]) -> tuple[list[dic
         elif i == 0 or got[1].get("base_date") != dates[i - 1]:
             why = "快照的基底不是前一個交易日"
         else:
-            s1, s0 = read(f"data/scores/{d}.json"), read(f"data/scores/{dates[i - 1]}.json")
-            if not (got[1].get("params_sha") and got[1].get("params_sha") == s0.get("params_sha") == s1.get("params_sha")):
-                why = "參數指紋不同"
+            try:
+                s1, s0 = read(f"data/scores/{d}.json"), read(f"data/scores/{dates[i - 1]}.json")
+                if not (got[1].get("params_sha") and got[1].get("params_sha") == s0.get("params_sha") == s1.get("params_sha")):
+                    why = "參數指紋不同"
+            except BAD:
+                why = BAD_WHY
         if why:
             skipped.append({"date": d, "why": why})
             continue
         snap = got[1]
-        night_ok = (snap.get("night") or {}).get("status") == "ok" and num(snap["night"].get("oi_est")) is not None \
-            and num(snap["night"].get("oi_official_T")) is not None and 5 in (snap.get("changed_market_lines") or [])
+        nt = snap["night"] if isinstance(snap.get("night"), dict) else {}
+        night_ok = nt.get("status") == "ok" and num(nt.get("oi_est")) is not None \
+            and num(nt.get("oi_official_T")) is not None and 5 in (snap.get("changed_market_lines") or [])
         oi = f"runs/collect/{d}-daily.json.gz"
         a_why = None if night_ok else "夜盤未取得"
         if a_why is None and oi not in have:
             a_why = "缺當晚原料包"
         days.append({"date": d, "base": dates[i - 1], "snapshot": got[0], "oi_path": oi, "a_skip": a_why})
-    return days, skipped
+    return days, sorted(skipped, key=lambda x: x["date"])
 
 
 def day_a(snap: Mapping[str, Any], f0: Mapping, f1: Mapping, oi_truth: float | None) -> dict[str, Any]:
@@ -237,28 +253,30 @@ def judge(rows: Sequence[Mapping[str, Any]], pairs: Sequence[tuple[str, str]]) -
 
 
 def evaluate(days: Sequence[Mapping[str, Any]], read: Callable[[str], Any]) -> dict[str, Any]:
-    a, b, extra, l6 = [], [], {h: [] for h in HORIZONS if h != PRIMARY_HORIZON}, []
-    a_skip, b_skip = [], []
+    got: list[dict[str, Any]] = []
+    bad: list[dict[str, str]] = []
     for d in days:
-        snap = read(d["snapshot"])
-        f0, f1 = (score_index(read(f"data/scores/{x}.json")) for x in (d["base"], d["date"]))
-        if d["a_skip"]:
-            a_skip.append({"date": d["date"], "why": d["a_skip"]})
-        else:
-            r = day_a(snap, f0, f1, num(read(d["oi_path"]).get("foreign_net_oi")))
-            (a_skip.append({"date": d["date"], "why": r["skip"]}) if "skip" in r else a.append({"date": d["date"], **r}))
-        r = day_b(snap, f0, f1, PRIMARY_HORIZON)
-        (b_skip.append({"date": d["date"], "why": r["skip"]}) if "skip" in r else b.append({"date": d["date"], **r}))
-        for h in extra:
-            r = day_b(snap, f0, f1, h)
-            if "skip" not in r:
-                extra[h].append({"date": d["date"], **r})
-        l6.append({"date": d["date"], "same": line6_same(snap, f1)})
+        try:                                     # 整天算完才收，壞一處就整天不計（§39.2）
+            snap = read(d["snapshot"])
+            f0, f1 = (score_index(read(f"data/scores/{x}.json")) for x in (d["base"], d["date"]))
+            one = {"a": {"skip": d["a_skip"]} if d["a_skip"] else day_a(snap, f0, f1, num(read(d["oi_path"]).get("foreign_net_oi"))),
+                   **{h: day_b(snap, f0, f1, h) for h in HORIZONS}, "l6": line6_same(snap, f1)}
+        except BAD:
+            bad.append({"date": d["date"], "why": BAD_WHY})
+            continue
+        got.append({"date": d["date"], **one})
+
+    def split(key: str) -> tuple[list[dict], list[dict]]:
+        rows = [{"date": g["date"], **g[key]} for g in got]
+        return [r for r in rows if "skip" not in r], [{"date": r["date"], "why": r["skip"]} for r in rows if "skip" in r]
+
+    (a, a_skip), (b, b_skip) = split("a"), split(PRIMARY_HORIZON)
+    extra = {h: split(h)[0] for h in HORIZONS if h != PRIMARY_HORIZON}
     return {"line5": {**judge(a, (("err_new", "err_old"), ("l5_err_new", "l5_err_old"))), "daily": a, "skipped": a_skip},
             "stock_line6": {**judge(b, (("err_new", "err_old"),)), "daily": b, "skipped": b_skip},
             "stock_line6_reference": {h: {k: v for k, v in judge(x, (("err_new", "err_old"),)).items() if k != "verdict"}
                                       for h, x in extra.items()},
-            "market_line6_mismatch": [x["date"] for x in l6 if x["same"] is False]}
+            "market_line6_mismatch": [g["date"] for g in got if g["l6"] is False], "bad_days": bad}
 
 
 def ready(score_dates: Sequence[str], today: str) -> bool:
@@ -318,8 +336,9 @@ def main(argv: list[str] | None = None, *, now: dt.datetime | None = None) -> in
                 return cache[p]
             return fv.read(p)
 
-        days, skipped = eligible(fv.paths(), read)
-        ok = ready([m.group(1) for p in fv.paths() if (m := SCORE_RE.match(p))], now.astimezone(TPE).date().isoformat())
+        today = now.astimezone(TPE).date().isoformat()
+        days, skipped = eligible(fv.paths(), read, today)
+        ok = ready([m.group(1) for p in fv.paths() if (m := SCORE_RE.match(p))], today)
         print(f"[trial_verify] 可用 {len(days)} 日（其中五爻推算 {sum(d['a_skip'] is None for d in days)} 日）；不計 {len(skipped)} 日")
         for x in skipped + [{"date": d["date"], "why": "五爻：" + d["a_skip"]} for d in days if d["a_skip"]]:
             print(f"  {x['date']} {x['why']}")
@@ -329,7 +348,10 @@ def main(argv: list[str] | None = None, *, now: dt.datetime | None = None) -> in
             return 0
         res = {"schema": SCHEMA, "rule": RULE, "start": START, "end": END, "generated_at": now.astimezone(TPE).isoformat(timespec="seconds"),
                "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "days_eligible": len(days),
-               "skipped": skipped, **evaluate(days, read)}
+               **evaluate(days, read)}
+        bad = res.pop("bad_days")
+        res["days_eligible"] -= len(bad)
+        res["skipped"] = sorted(skipped + bad, key=lambda x: x["date"])
         write(root, res)
         print(report(res))
         return 0

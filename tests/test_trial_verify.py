@@ -134,6 +134,14 @@ def test_eligible_reasons():
                                                "2026-12-10": "沒有時窗內的試算快照", "2026-12-11": "參數指紋不同"}
 
 
+def test_missing_formal_score_is_listed():
+    docs = {f"data/scores/{d}.json": scores(1, 1) for d in ("2026-12-07", "2026-12-09")}
+    for d in ("2026-12-08", "2026-12-10"):               # 12-10 還沒到晚上（晚於最新正式卦）→ 不列
+        docs[f"runs/trial/{d}-0847.json.gz"] = snapshot(d, "2026-12-07", at=f"{d}T08:47:00+08:00", est=1, prev=1, l5=1, l6=1)
+    why = lambda today: {x["date"] for x in V.eligible(sorted(docs), docs.__getitem__, today)[1] if x["why"] == "正式分數缺檔"}
+    assert why("2026-12-10") == {"2026-12-08"} and why(V.FALLBACK) == {"2026-12-08", "2026-12-10", V.END}
+
+
 # ---------------------------------------------------------------- 每日算法
 
 def test_day_a_uses_contracts_not_scores():
@@ -211,6 +219,25 @@ def test_fallback_day_judges_without_end(tmp_path):
     make_repo(tmp_path, DAYS[:-1])
     assert V.main(["--root", str(tmp_path)], now=dt.datetime(2027, 1, 26, 10, 30, tzinfo=V.TPE)) == 0
     assert (tmp_path / V.OUT_DIR / "result.json").exists()
+
+
+def test_bad_files_skip_only_that_day(tmp_path):
+    days = DAYS
+    make_repo(tmp_path, days)
+    git(tmp_path, "checkout", "-q", "--orphan", "again")      # 重寫成單一 commit，壞檔就是「第一版」
+    snap = lambda d, hm: tmp_path / f"runs/trial/{d}-{hm}.json.gz"
+    snap(days[5], "0847").write_bytes(b"not gzip")             # 退回 0817 那份 → 仍計
+    j = json.loads(gzip.decompress(snap(days[7], "0847").read_bytes())); del j["stock_cols"]
+    snap(days[7], "0847").write_bytes(gzip.compress(json.dumps(j).encode()))
+    (tmp_path / f"runs/collect/{days[9]}-daily.json.gz").write_bytes(b"x")
+    (tmp_path / f"data/scores/{days[11]}.json").write_text("{")      # 當天與次日（基底）都不計
+    git(tmp_path, "add", "-A"); git(tmp_path, "commit", "-qm", "x")
+    assert V.main(["--root", str(tmp_path)], now=AFTER) == 0
+    res = json.loads((tmp_path / V.OUT_DIR / "result.json").read_text())
+    bad = [days[7], days[9], days[11], days[12]]
+    assert [x["date"] for x in res["skipped"] if x["why"] == V.BAD_WHY] == bad
+    n = len(days) - 1 - len(bad)
+    assert res["days_eligible"] == n == res["line5"]["days"] == res["stock_line6"]["days"]
 
 
 def test_shallow_clone_aborts(tmp_path):
